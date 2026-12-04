@@ -1,0 +1,56 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as path;
+
+import '../state/workspace_controller.dart';
+import 'android_document_channel.dart';
+import 'workspace_storage.dart';
+
+WorkspaceStorage? createWorkspaceStorage() {
+  if (kIsWeb || !Platform.isAndroid) return null;
+  return FileWorkspaceStorage(
+    resolveDirectory: () => const AndroidDocumentChannel().getAppStoragePath(),
+  );
+}
+
+/// JSON-backed workspace persistence stored in the app's private files folder.
+class FileWorkspaceStorage implements WorkspaceStorage {
+  FileWorkspaceStorage({required this._resolveDirectory});
+
+  final Future<String?> Function() _resolveDirectory;
+  String? _cachedPath;
+
+  Future<File?> _file() async {
+    _cachedPath ??= await _resolveDirectory();
+    final dir = _cachedPath;
+    if (dir == null || dir.isEmpty) return null;
+    return File(path.join(dir, 'mononote_workspace.json'));
+  }
+
+  @override
+  Future<WorkspaceState?> load() async {
+    try {
+      final file = await _file();
+      if (file == null || !await file.exists()) return null;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, Object?>) return null;
+      return WorkspaceState.fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> save(WorkspaceState state) async {
+    final file = await _file();
+    if (file == null) return;
+    await file.parent.create(recursive: true);
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(jsonEncode(state.toJson()), flush: true);
+    await temp.rename(file.path);
+  }
+}

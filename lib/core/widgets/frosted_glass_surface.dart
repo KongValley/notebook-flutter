@@ -29,6 +29,10 @@ class FrostedGlassSurface extends StatelessWidget {
     final t = context.monoTokens;
     final radius = BorderRadius.circular(borderRadius);
     final fillColor = strong ? t.glassStrong : t.glassChrome;
+    final topHighlight = Color.alphaBlend(
+      t.glassHighlight.withValues(alpha: t.isDark ? 0.08 : 0.38),
+      fillColor,
+    );
 
     return RepaintBoundary(
       child: DecoratedBox(
@@ -58,7 +62,7 @@ class FrostedGlassSurface extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   stops: const [0.0, 0.08, 1.0],
                   colors: [
-                    t.glassHighlight.withValues(alpha: t.isDark ? 0.08 : 0.42),
+                    topHighlight,
                     fillColor,
                     fillColor,
                   ],
@@ -150,6 +154,55 @@ class _SoftOrb extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Animated frosted-glass backdrop veil used behind compact slide-over panels.
+class FrostedScrim extends StatelessWidget {
+  const FrostedScrim({
+    super.key,
+    required this.visible,
+    this.onTap,
+    this.blurSigma = 10.0,
+  });
+
+  final bool visible;
+  final VoidCallback? onTap;
+  final double blurSigma;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.monoTokens;
+    return TweenAnimationBuilder<double>(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      tween: Tween(end: visible ? 1.0 : 0.0),
+      builder: (context, progress, _) {
+        if (progress <= 0.01) {
+          return const IgnorePointer(child: SizedBox.shrink());
+        }
+        final tintColor = t.isDark
+            ? Colors.black.withValues(alpha: 0.28 * progress)
+            : t.glassChrome.withValues(alpha: 0.34 * progress);
+        final veil = ClipRect(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: blurSigma * progress,
+              sigmaY: blurSigma * progress,
+            ),
+            child: ColoredBox(color: tintColor),
+          ),
+        );
+        if (onTap == null || !visible) {
+          return IgnorePointer(child: veil);
+        }
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: veil,
+        );
+      },
     );
   }
 }

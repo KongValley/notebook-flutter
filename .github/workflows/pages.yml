@@ -28,7 +28,7 @@ jobs:
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: |
           flutter pub get --enforce-lockfile
-          flutter build web --release --no-pub --no-web-resources-cdn --base-href "${PAGES_BASE_PATH%/}/"
+          flutter build web --release --no-pub --no-web-resources-cdn --wasm --base-href "${PAGES_BASE_PATH%/}/"
       - uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: build/web

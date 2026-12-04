@@ -8,7 +8,8 @@ import '../../notes/models/note_text.dart';
 import '../../notes/presentation/code_highlight.dart';
 import 'inline_block_editor.dart';
 
-/// Renders a single document block with subtle hover drag/action affordances.
+/// Renders a single document block with drag/action affordances for both
+/// pointer hover and touch interaction.
 class NoteBlockItem extends StatefulWidget {
   const NoteBlockItem({
     super.key,
@@ -19,6 +20,8 @@ class NoteBlockItem extends StatefulWidget {
     required this.onChange,
     required this.onChangeCodeLanguage,
     required this.onMove,
+    this.onMoveUp,
+    this.onMoveDown,
     this.inCardGrid = false,
   });
 
@@ -30,14 +33,20 @@ class NoteBlockItem extends StatefulWidget {
   final ValueChanged<String> onChangeCodeLanguage;
   final void Function(String sourceId, String targetId, {required bool after})
   onMove;
+  final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
   final bool inCardGrid;
 
   @override
   State<NoteBlockItem> createState() => _NoteBlockItemState();
 }
 
+enum _BlockAction { moveUp, moveDown, delete }
+
 class _NoteBlockItemState extends State<NoteBlockItem> {
+  final Object _tapGroupId = Object();
   bool _hovered = false;
+  bool _focused = false;
   bool? _dropAfter;
   EdgeDraggingAutoScroller? _autoScroller;
 
@@ -55,10 +64,73 @@ class _NoteBlockItemState extends State<NoteBlockItem> {
         : local.dy >= box.size.height / 2;
   }
 
+  Future<void> _showBlockMenu(BuildContext gripContext) async {
+    final box = gripContext.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(gripContext).context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) return;
+    final offset = box.localToGlobal(Offset.zero, ancestor: overlay);
+    final position = RelativeRect.fromRect(
+      offset & box.size,
+      Offset.zero & overlay.size,
+    );
+    final action = await showMenu<_BlockAction>(
+      context: gripContext,
+      position: position,
+      items: [
+        if (widget.onMoveUp != null)
+          const PopupMenuItem(
+            value: _BlockAction.moveUp,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(LucideIcons.arrowUp, size: 15),
+                SizedBox(width: 8),
+                Text('上移一块'),
+              ],
+            ),
+          ),
+        if (widget.onMoveDown != null)
+          const PopupMenuItem(
+            value: _BlockAction.moveDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(LucideIcons.arrowDown, size: 15),
+                SizedBox(width: 8),
+                Text('下移一块'),
+              ],
+            ),
+          ),
+        const PopupMenuItem(
+          value: _BlockAction.delete,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(LucideIcons.trash2, size: 15),
+              SizedBox(width: 8),
+              Text('移除此块'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _BlockAction.moveUp:
+        widget.onMoveUp?.call();
+      case _BlockAction.moveDown:
+        widget.onMoveDown?.call();
+      case _BlockAction.delete:
+        widget.onDeleteBlock();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.monoTokens;
     final block = widget.block;
+    final showActions = _hovered || _focused;
 
     return DragTarget<String>(
       onWillAcceptWithDetails: (details) => details.data != block.id,
@@ -78,111 +150,134 @@ class _NoteBlockItemState extends State<NoteBlockItem> {
       builder: (context, candidates, _) => MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
-        child: Stack(
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildGrip(t),
-                Expanded(child: _buildContent(t)),
-              ],
-            ),
-            if (_hovered)
-              Positioned(
-                top: 3,
-                right: 2,
-                child: Tooltip(
-                  message: '移除此块',
-                  child: InkWell(
-                    onTap: widget.onDeleteBlock,
-                    canRequestFocus: false,
-                    borderRadius: BorderRadius.circular(4),
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: t.surfaceCard,
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onFocusChange: (focused) {
+            if (_focused != focused) setState(() => _focused = focused);
+          },
+          child: Stack(
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildGrip(context, t),
+                  Expanded(child: _buildContent(t, showActions)),
+                ],
+              ),
+              if (showActions)
+                Positioned(
+                  top: 3,
+                  right: 2,
+                  child: TextFieldTapRegion(
+                    groupId: _tapGroupId,
+                    child: Tooltip(
+                      message: '移除此块',
+                      child: InkWell(
+                        key: ValueKey('block-delete-${block.id}'),
+                        onTap: widget.onDeleteBlock,
+                        canRequestFocus: false,
                         borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Icon(
-                        LucideIcons.trash2,
-                        size: 13,
-                        color: t.inkMuted,
+                        child: Container(
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(
+                            color: t.surfaceCard,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Icon(
+                            LucideIcons.trash2,
+                            size: 13.5,
+                            color: t.inkMuted,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            if (candidates.isNotEmpty && _dropAfter != null)
-              Positioned(
-                left: widget.inCardGrid && _dropAfter! ? null : 0,
-                right: widget.inCardGrid && !_dropAfter! ? null : 0,
-                top: !widget.inCardGrid && _dropAfter! ? null : 0,
-                bottom: !widget.inCardGrid && !_dropAfter! ? null : 0,
-                child: IgnorePointer(
-                  child: SizedBox(
-                    width: widget.inCardGrid ? 2 : null,
-                    height: widget.inCardGrid ? null : 2,
-                    child: ColoredBox(color: t.accentPrimary),
+              if (candidates.isNotEmpty && _dropAfter != null)
+                Positioned(
+                  left: widget.inCardGrid && _dropAfter! ? null : 0,
+                  right: widget.inCardGrid && !_dropAfter! ? null : 0,
+                  top: !widget.inCardGrid && _dropAfter! ? null : 0,
+                  bottom: !widget.inCardGrid && !_dropAfter! ? null : 0,
+                  child: IgnorePointer(
+                    child: SizedBox(
+                      width: widget.inCardGrid ? 2 : null,
+                      height: widget.inCardGrid ? null : 2,
+                      child: ColoredBox(color: t.accentPrimary),
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildGrip(MonoNoteThemeTokens tokens) {
+  Widget _buildGrip(BuildContext context, MonoNoteThemeTokens tokens) {
     final block = widget.block;
-    return Draggable<String>(
-      key: ValueKey('block-grip-${block.id}'),
-      data: block.id,
-      dragAnchorStrategy: pointerDragAnchorStrategy,
-      maxSimultaneousDrags: 1,
-      onDragStarted: () {
-        FocusManager.instance.primaryFocus?.unfocus();
-        _autoScroller = EdgeDraggingAutoScroller(
-          Scrollable.of(context),
-          velocityScalar: 8,
-        );
-      },
-      onDragUpdate: (details) => _autoScroller?.startAutoScrollIfNecessary(
-        Rect.fromCenter(center: details.globalPosition, width: 20, height: 64),
-      ),
-      onDragEnd: (_) {
-        _autoScroller?.stopAutoScroll();
-        _autoScroller = null;
-      },
-      feedback: Material(
-        type: MaterialType.transparency,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 220),
-          margin: const EdgeInsets.only(left: 12, top: 12),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: tokens.surfaceCard,
-            borderRadius: BorderRadius.circular(tokens.pillRadius),
-            border: Border.all(color: tokens.accentPrimary),
-          ),
-          child: Text(
-            block.targetTitle ?? (block.text.isEmpty ? '空白块' : block.text),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: MonoNoteTypography.micro(tokens),
+    final platform = Theme.of(context).platform;
+    final touch =
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+
+    return Builder(
+      builder: (gripContext) => Draggable<String>(
+        key: ValueKey('block-grip-${block.id}'),
+        data: block.id,
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        maxSimultaneousDrags: 1,
+        onDragStarted: () {
+          FocusManager.instance.primaryFocus?.unfocus();
+          _autoScroller = EdgeDraggingAutoScroller(
+            Scrollable.of(context),
+            velocityScalar: 8,
+          );
+        },
+        onDragUpdate: (details) => _autoScroller?.startAutoScrollIfNecessary(
+          Rect.fromCenter(center: details.globalPosition, width: 20, height: 64),
+        ),
+        onDragEnd: (_) {
+          _autoScroller?.stopAutoScroll();
+          _autoScroller = null;
+        },
+        feedback: Material(
+          type: MaterialType.transparency,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 220),
+            margin: const EdgeInsets.only(left: 12, top: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: tokens.surfaceCard,
+              borderRadius: BorderRadius.circular(tokens.pillRadius),
+              border: Border.all(color: tokens.accentPrimary),
+            ),
+            child: Text(
+              block.targetTitle ?? (block.text.isEmpty ? '空白块' : block.text),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: MonoNoteTypography.micro(tokens),
+            ),
           ),
         ),
-      ),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.grab,
-        child: Tooltip(
-          message: '拖拽排序',
-          child: SizedBox(
-            width: 22,
-            height: 28,
-            child: Icon(
-              LucideIcons.gripVertical,
-              size: 15,
-              color: tokens.inkMuted.withValues(alpha: _hovered ? 1 : 0.38),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.grab,
+          child: Tooltip(
+            message: '拖拽排序或点击操作',
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _showBlockMenu(gripContext),
+              child: SizedBox(
+                width: touch ? 26 : 22,
+                height: touch ? 32 : 28,
+                child: Icon(
+                  LucideIcons.gripVertical,
+                  size: 15,
+                  color: tokens.inkMuted.withValues(
+                    alpha: _hovered || _focused ? 1 : 0.42,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -190,7 +285,7 @@ class _NoteBlockItemState extends State<NoteBlockItem> {
     );
   }
 
-  Widget _buildContent(MonoNoteThemeTokens t) {
+  Widget _buildContent(MonoNoteThemeTokens t, bool highlighted) {
     final block = widget.block;
     Widget editor(TextStyle style, {String? codeInfo}) => InlineBlockEditor(
       key: ValueKey('block-edit-${block.id}'),
@@ -198,13 +293,14 @@ class _NoteBlockItemState extends State<NoteBlockItem> {
       style: style,
       onChanged: widget.onChange,
       codeInfo: codeInfo,
+      tapGroupId: _tapGroupId,
     );
     final body = MonoNoteTypography.body(t);
     return AnimatedContainer(
       duration: const Duration(milliseconds: 110),
-      padding: const EdgeInsets.fromLTRB(4, 4, 24, 4),
+      padding: const EdgeInsets.fromLTRB(4, 4, 28, 4),
       decoration: BoxDecoration(
-        color: _hovered
+        color: highlighted
             ? t.inkMuted.withValues(alpha: 0.05)
             : Colors.transparent,
         borderRadius: BorderRadius.circular(t.pillRadius),
@@ -256,6 +352,7 @@ class _NoteBlockItemState extends State<NoteBlockItem> {
           title: block.targetTitle ?? '子页面',
           excerpt: block.targetExcerpt ?? '',
           icon: block.targetIcon ?? NoteIconKind.file,
+          iconColor: block.targetIconColor ?? NoteIconColor.terracotta,
           onTap: () {
             final target = block.targetPageId;
             if (target != null) widget.onOpenSubpage(target);
@@ -301,19 +398,21 @@ class SubpageCardGrid extends StatelessWidget {
   }
 }
 
-/// Interactive nested document card block with tactile hover elevation.
+/// Interactive nested document card block with tactile hover/press elevation.
 class SubpageCardView extends StatefulWidget {
   const SubpageCardView({
     super.key,
     required this.title,
     required this.excerpt,
     required this.icon,
+    this.iconColor = NoteIconColor.terracotta,
     required this.onTap,
   });
 
   final String title;
   final String excerpt;
   final NoteIconKind icon;
+  final NoteIconColor iconColor;
   final VoidCallback onTap;
 
   @override
@@ -322,27 +421,32 @@ class SubpageCardView extends StatefulWidget {
 
 class _SubpageCardViewState extends State<SubpageCardView> {
   bool _hovered = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
     final t = context.monoTokens;
+    final active = _hovered || _pressed;
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTapCancel: () => setState(() => _pressed = false),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOut,
           transform: Matrix4.translationValues(0, _hovered ? -1 : 0, 0),
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: _hovered ? t.surfaceCardHover : t.surfaceCard,
+            color: active ? t.surfaceCardHover : t.surfaceCard,
             borderRadius: BorderRadius.circular(t.cardRadius),
             border: Border.all(
-              color: _hovered ? t.borderStrong : t.borderSubtle,
+              color: active ? t.borderStrong : t.borderSubtle,
             ),
-            boxShadow: _hovered
+            boxShadow: active
                 ? [
                     BoxShadow(
                       color: t.paperShadowColor,
@@ -361,14 +465,16 @@ class _SubpageCardViewState extends State<SubpageCardView> {
                     width: 22,
                     height: 22,
                     decoration: BoxDecoration(
-                      color: t.accentSoft,
+                      color: widget.iconColor.softForBrightness(t.brightness),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     alignment: Alignment.center,
                     child: Icon(
                       widget.icon.iconData,
                       size: 13,
-                      color: t.accentPrimary,
+                      color: widget.iconColor.resolveForBrightness(
+                        t.brightness,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 7),
@@ -383,7 +489,7 @@ class _SubpageCardViewState extends State<SubpageCardView> {
                   Icon(
                     LucideIcons.arrowUpRight,
                     size: 13.5,
-                    color: _hovered ? t.accentPrimary : t.inkMuted,
+                    color: active ? t.accentPrimary : t.inkMuted,
                   ),
                 ],
               ),
@@ -500,11 +606,11 @@ class _TodoView extends StatelessWidget {
               onTap: onTap,
               borderRadius: BorderRadius.circular(6),
               child: Padding(
-                padding: const EdgeInsets.only(top: 3, right: 9, bottom: 3),
+                padding: const EdgeInsets.fromLTRB(2, 4, 10, 4),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 120),
-                  width: 16,
-                  height: 16,
+                  width: 17,
+                  height: 17,
                   decoration: BoxDecoration(
                     color: checked ? t.accentPrimary : Colors.transparent,
                     borderRadius: BorderRadius.circular(4.5),

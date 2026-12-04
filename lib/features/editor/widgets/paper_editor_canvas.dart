@@ -6,10 +6,14 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/theme/mononote_tokens.dart';
 import '../../../core/theme/mononote_typography.dart';
 import '../../../core/widgets/frosted_glass_surface.dart';
+import '../../notes/data/markdown_file_native.dart'
+    if (dart.library.js_interop) '../../notes/data/markdown_file_web.dart'
+    as platform;
 import '../../notes/data/markdown_files.dart';
 import '../../notes/data/note_exports.dart';
 import '../../notes/models/note_models.dart';
 import '../../notes/models/note_text.dart';
+import '../../notes/presentation/note_dialogs.dart';
 import '../../notes/state/workspace_controller.dart';
 import 'block_widgets.dart';
 
@@ -96,12 +100,23 @@ class _PaperEditorCanvasState extends ConsumerState<PaperEditorCanvas>
     );
     final doc = state.documents[_visiblePageId] ?? state.activeDocument;
     final isActive = doc.id == state.activePageId;
+    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final edgeToEdgeBottom = MediaQuery.sizeOf(context).width < 760;
+    final paperBorderRadius = edgeToEdgeBottom
+        ? BorderRadius.vertical(top: Radius.circular(t.panelRadius))
+        : BorderRadius.circular(t.panelRadius);
 
     return Container(
       decoration: BoxDecoration(
         color: t.surfacePaper,
-        borderRadius: BorderRadius.circular(t.panelRadius),
-        border: Border.all(color: t.borderSubtle),
+        borderRadius: paperBorderRadius,
+        border: edgeToEdgeBottom
+            ? Border(
+                top: BorderSide(color: t.borderSubtle),
+                left: BorderSide(color: t.borderSubtle),
+                right: BorderSide(color: t.borderSubtle),
+              )
+            : Border.all(color: t.borderSubtle),
         boxShadow: [
           BoxShadow(
             color: t.paperShadowColor,
@@ -111,7 +126,7 @@ class _PaperEditorCanvasState extends ConsumerState<PaperEditorCanvas>
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(t.panelRadius),
+        borderRadius: paperBorderRadius,
         child: Stack(
           children: [
             Column(
@@ -135,6 +150,15 @@ class _PaperEditorCanvasState extends ConsumerState<PaperEditorCanvas>
                             NoteExportFormat.png,
                           ),
                           _FileAction.pdf => exports.export(
+                            context,
+                            NoteExportFormat.pdf,
+                          ),
+                          _FileAction.shareMarkdown => files.share(context),
+                          _FileAction.sharePng => exports.share(
+                            context,
+                            NoteExportFormat.png,
+                          ),
+                          _FileAction.sharePdf => exports.share(
                             context,
                             NoteExportFormat.pdf,
                           ),
@@ -163,6 +187,14 @@ class _PaperEditorCanvasState extends ConsumerState<PaperEditorCanvas>
                                 slashMenuOpen: _slashMenuOpen,
                                 onSetSlashMenuOpen: (open) =>
                                     setState(() => _slashMenuOpen = open),
+                                onRenameTitle: (title) => controller
+                                    .updateDocumentTitle(title, pageId: doc.id),
+                                onChangeIcon: (icon, color) =>
+                                    controller.updateDocumentIcon(
+                                      icon,
+                                      color: color,
+                                      pageId: doc.id,
+                                    ),
                                 onInsertBlock: (type, {String? customText}) {
                                   controller.insertBlock(
                                     type,
@@ -191,6 +223,12 @@ class _PaperEditorCanvasState extends ConsumerState<PaperEditorCanvas>
                                           target,
                                           after: after,
                                         ),
+                                onMoveBlockByOffset: (blockId, delta) =>
+                                    controller.moveBlockByOffset(
+                                      doc.id,
+                                      blockId,
+                                      delta,
+                                    ),
                               ),
                             ),
                           ),
@@ -204,7 +242,7 @@ class _PaperEditorCanvasState extends ConsumerState<PaperEditorCanvas>
             if (state.isFloatingToolbarVisible)
               Positioned(
                 top: 48,
-                right: 22,
+                right: narrow ? 12 : 22,
                 child: IgnorePointer(
                   ignoring: !isActive,
                   child: ExcludeFocus(
@@ -236,6 +274,8 @@ class _DocumentScrollBody extends StatefulWidget {
     required this.doc,
     required this.slashMenuOpen,
     required this.onSetSlashMenuOpen,
+    required this.onRenameTitle,
+    required this.onChangeIcon,
     required this.onInsertBlock,
     required this.onToggleTodo,
     required this.onOpenSubpage,
@@ -243,11 +283,14 @@ class _DocumentScrollBody extends StatefulWidget {
     required this.onChangeBlock,
     required this.onChangeCodeLanguage,
     required this.onMoveBlock,
+    required this.onMoveBlockByOffset,
   });
 
   final NoteDocument doc;
   final bool slashMenuOpen;
   final ValueChanged<bool> onSetSlashMenuOpen;
+  final ValueChanged<String> onRenameTitle;
+  final void Function(NoteIconKind icon, NoteIconColor color) onChangeIcon;
   final void Function(NoteBlockType type, {String? customText}) onInsertBlock;
   final ValueChanged<String> onToggleTodo;
   final ValueChanged<String> onOpenSubpage;
@@ -255,6 +298,7 @@ class _DocumentScrollBody extends StatefulWidget {
   final void Function(String, NoteText) onChangeBlock;
   final void Function(String, String) onChangeCodeLanguage;
   final void Function(String, String, {required bool after}) onMoveBlock;
+  final void Function(String, int) onMoveBlockByOffset;
 
   @override
   State<_DocumentScrollBody> createState() => _DocumentScrollBodyState();
@@ -288,18 +332,20 @@ class _DocumentScrollBodyState extends State<_DocumentScrollBody> {
   @override
   Widget build(BuildContext context) {
     final doc = widget.doc;
-    final horizontalPadding = kIsWeb && MediaQuery.sizeOf(context).width < 600
+    final horizontalPadding = MediaQuery.sizeOf(context).width < 600
         ? 16.0
         : 32.0;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return ListView(
       key: PageStorageKey<String>('document-${doc.id}'),
       controller: _scrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(
         horizontalPadding,
         24,
         horizontalPadding,
-        48,
+        48 + bottomInset,
       ),
       children: [
         Center(
@@ -308,7 +354,20 @@ class _DocumentScrollBodyState extends State<_DocumentScrollBody> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _DocumentHero(doc: doc),
+                _DocumentHero(
+                  doc: doc,
+                  onRename: () => showRenameNoteDialog(
+                    context,
+                    initialTitle: doc.title,
+                    onConfirm: widget.onRenameTitle,
+                  ),
+                  onPickIcon: () => showNoteIconPickerDialog(
+                    context,
+                    currentIcon: doc.icon,
+                    currentColor: doc.iconColor,
+                    onSelect: widget.onChangeIcon,
+                  ),
+                ),
                 const SizedBox(height: 16),
                 ..._buildGroupedBlocks(doc),
                 const SizedBox(height: 14),
@@ -352,20 +411,25 @@ class _DocumentScrollBodyState extends State<_DocumentScrollBody> {
 
     while (index < blocks.length) {
       if (blocks[index].type == NoteBlockType.subpageCard) {
-        final cardGroup = <NoteBlock>[];
+        final cardGroup = <(int, NoteBlock)>[];
         while (index < blocks.length &&
             blocks[index].type == NoteBlockType.subpageCard) {
-          cardGroup.add(blocks[index]);
+          cardGroup.add((index, blocks[index]));
           index++;
         }
         widgets.add(
           Padding(
-            key: ValueKey('cards-${cardGroup.first.id}'),
+            key: ValueKey('cards-${cardGroup.first.$2.id}'),
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: SubpageCardGrid(
               cards: [
-                for (final block in cardGroup)
-                  (inGrid) => _buildBlock(block, inCardGrid: inGrid),
+                for (final (blockIndex, block) in cardGroup)
+                  (inGrid) => _buildBlock(
+                    block,
+                    index: blockIndex,
+                    total: blocks.length,
+                    inCardGrid: inGrid,
+                  ),
               ],
             ),
           ),
@@ -375,29 +439,46 @@ class _DocumentScrollBodyState extends State<_DocumentScrollBody> {
       }
 
       final block = blocks[index];
-      widgets.add(_buildBlock(block));
+      widgets.add(_buildBlock(block, index: index, total: blocks.length));
       widgets.add(const SizedBox(height: 6));
       index++;
     }
     return widgets;
   }
 
-  Widget _buildBlock(NoteBlock block, {bool inCardGrid = false}) =>
-      NoteBlockItem(
-        key: ValueKey(block.id),
-        block: block,
-        onToggleTodo: () => widget.onToggleTodo(block.id),
-        onOpenSubpage: widget.onOpenSubpage,
-        onDeleteBlock: () => widget.onDeleteBlock(block.id),
-        onChange: (content) => widget.onChangeBlock(block.id, content),
-        onChangeCodeLanguage: (language) =>
-            widget.onChangeCodeLanguage(block.id, language),
-        onMove: widget.onMoveBlock,
-        inCardGrid: inCardGrid,
-      );
+  Widget _buildBlock(
+    NoteBlock block, {
+    required int index,
+    required int total,
+    bool inCardGrid = false,
+  }) => NoteBlockItem(
+    key: ValueKey(block.id),
+    block: block,
+    onToggleTodo: () => widget.onToggleTodo(block.id),
+    onOpenSubpage: widget.onOpenSubpage,
+    onDeleteBlock: () => widget.onDeleteBlock(block.id),
+    onChange: (content) => widget.onChangeBlock(block.id, content),
+    onChangeCodeLanguage: (language) =>
+        widget.onChangeCodeLanguage(block.id, language),
+    onMove: widget.onMoveBlock,
+    onMoveUp: index > 0 ? () => widget.onMoveBlockByOffset(block.id, -1) : null,
+    onMoveDown: index < total - 1
+        ? () => widget.onMoveBlockByOffset(block.id, 1)
+        : null,
+    inCardGrid: inCardGrid,
+  );
 }
 
-enum _FileAction { open, save, saveAs, png, pdf }
+enum _FileAction {
+  open,
+  save,
+  saveAs,
+  png,
+  pdf,
+  shareMarkdown,
+  sharePng,
+  sharePdf,
+}
 
 class _CanvasHeaderBar extends StatelessWidget {
   const _CanvasHeaderBar({
@@ -415,9 +496,10 @@ class _CanvasHeaderBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.monoTokens;
-    final compact = kIsWeb && MediaQuery.sizeOf(context).width < 600;
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    final isAndroid = platform.usesCustomAndroidPicker;
     return Container(
-      height: 38,
+      height: compact ? 42 : 38,
       padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 16),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: t.borderSubtle)),
@@ -458,7 +540,7 @@ class _CanvasHeaderBar extends StatelessWidget {
               if (doc.markdownSource != null &&
                   (!kIsWeb || doc.hasMarkdownChanges)) ...[
                 Tooltip(
-                  message: doc.markdownSource!.path,
+                  message: doc.markdownSource!.fileName,
                   child: Text(
                     kIsWeb
                         ? '待导出'
@@ -486,9 +568,9 @@ class _CanvasHeaderBar extends StatelessWidget {
                 onTap: onToggleSlashMenu,
                 borderRadius: BorderRadius.circular(6),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 10 : 8,
+                    vertical: compact ? 5 : 3,
                   ),
                   decoration: BoxDecoration(
                     color: t.surfaceCard,
@@ -512,29 +594,47 @@ class _CanvasHeaderBar extends StatelessWidget {
                 padding: EdgeInsets.zero,
                 icon: Icon(
                   LucideIcons.fileText,
-                  size: 16,
+                  size: compact ? 18 : 16,
                   color: t.inkSecondary,
                 ),
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
                     value: _FileAction.open,
                     child: Text(kIsWeb ? '导入 Markdown…' : '打开本地 Markdown…'),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: _FileAction.save,
                     child: Text(kIsWeb ? '下载 Markdown' : '保存 Markdown'),
                   ),
                   if (!kIsWeb)
-                    PopupMenuItem(
+                    const PopupMenuItem(
                       value: _FileAction.saveAs,
                       child: Text('另存为 Markdown…'),
                     ),
-                  PopupMenuDivider(),
-                  PopupMenuItem(
+                  const PopupMenuDivider(),
+                  const PopupMenuItem(
                     value: _FileAction.png,
                     child: Text('导出 PNG 图片'),
                   ),
-                  PopupMenuItem(value: _FileAction.pdf, child: Text('导出 PDF')),
+                  const PopupMenuItem(
+                    value: _FileAction.pdf,
+                    child: Text('导出 PDF'),
+                  ),
+                  if (isAndroid) ...const [
+                    PopupMenuDivider(),
+                    PopupMenuItem(
+                      value: _FileAction.shareMarkdown,
+                      child: Text('分享 Markdown…'),
+                    ),
+                    PopupMenuItem(
+                      value: _FileAction.sharePng,
+                      child: Text('分享 PNG 长图…'),
+                    ),
+                    PopupMenuItem(
+                      value: _FileAction.sharePdf,
+                      child: Text('分享 PDF…'),
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -546,27 +646,50 @@ class _CanvasHeaderBar extends StatelessWidget {
 }
 
 class _DocumentHero extends StatelessWidget {
-  const _DocumentHero({required this.doc});
+  const _DocumentHero({
+    required this.doc,
+    required this.onRename,
+    required this.onPickIcon,
+  });
 
   final NoteDocument doc;
+  final VoidCallback onRename;
+  final VoidCallback onPickIcon;
 
   @override
   Widget build(BuildContext context) {
     final t = context.monoTokens;
+    final iconColor = doc.iconColor.resolveForBrightness(t.brightness);
+    final iconSoft = doc.iconColor.softForBrightness(t.brightness);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: t.accentSoft,
+            Tooltip(
+              message: '更换页面图标与颜色',
+              child: InkWell(
+                key: ValueKey('change-icon-${doc.id}'),
+                onTap: onPickIcon,
                 borderRadius: BorderRadius.circular(9),
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: iconSoft,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: iconColor.withValues(alpha: t.isDark ? 0.28 : 0.18),
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    doc.icon.iconData,
+                    size: 17,
+                    color: iconColor,
+                  ),
+                ),
               ),
-              alignment: Alignment.center,
-              child: Icon(doc.icon.iconData, size: 17, color: t.accentPrimary),
             ),
             const SizedBox(width: 10),
             Container(
@@ -579,6 +702,19 @@ class _DocumentHero extends StatelessWidget {
                 doc.badge,
                 style: MonoNoteTypography.micro(t)
                     .copyWith(color: t.sage, fontWeight: FontWeight.w600),
+              ),
+            ),
+            const Spacer(),
+            Tooltip(
+              message: '重命名笔记',
+              child: InkWell(
+                key: ValueKey('rename-note-${doc.id}'),
+                onTap: onRename,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(LucideIcons.pencil, size: 14, color: t.inkMuted),
+                ),
               ),
             ),
           ],
@@ -700,8 +836,8 @@ class _FrostedSlashMenu extends StatelessWidget {
 
     return Align(
       alignment: Alignment.centerLeft,
-      child: SizedBox(
-        width: 260,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 260),
         child: FrostedGlassSurface(
           borderRadius: 11,
           strong: true,

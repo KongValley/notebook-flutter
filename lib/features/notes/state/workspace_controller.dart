@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 
 import '../data/markdown_codec.dart';
+import '../data/workspace_storage.dart';
 import '../models/note_models.dart';
 import '../models/note_text.dart';
 
@@ -73,18 +76,117 @@ class WorkspaceState {
       nextIdCounter: nextIdCounter ?? this.nextIdCounter,
     );
   }
+
+  Map<String, Object?> toJson() => {
+    'documents': [for (final doc in documents.values) doc.toJson()],
+    'openTabs': openTabs,
+    'activePageId': activePageId,
+    'expandedTreeIds': expandedTreeIds.toList(),
+    'isSidebarOpen': isSidebarOpen,
+    'isFloatingToolbarVisible': isFloatingToolbarVisible,
+    'themeMode': themeMode.name,
+    'nextIdCounter': nextIdCounter,
+  };
+
+  static WorkspaceState? fromJson(Map<String, Object?> json) {
+    final rawDocs = json['documents'] as List<Object?>?;
+    if (rawDocs == null || rawDocs.isEmpty) return null;
+    final docs = <String, NoteDocument>{};
+    for (final item in rawDocs.whereType<Map<String, Object?>>()) {
+      final doc = NoteDocument.fromJson(item);
+      if (doc.id.isNotEmpty) {
+        docs[doc.id] = doc;
+      }
+    }
+    if (docs.isEmpty) return null;
+
+    final rawTabs = [
+      for (final tab in (json['openTabs'] as List<Object?>? ?? const []))
+        if (tab is String && docs.containsKey(tab)) tab,
+    ];
+    final openTabs = rawTabs.isEmpty ? [docs.keys.first] : rawTabs;
+    final rawActive = json['activePageId'] as String?;
+    final activePageId = rawActive != null && docs.containsKey(rawActive)
+        ? rawActive
+        : openTabs.first;
+    final expandedTreeIds = {
+      for (final id in (json['expandedTreeIds'] as List<Object?>? ?? const []))
+        if (id is String && docs.containsKey(id)) id,
+    };
+    final themeName = json['themeMode'] as String?;
+    final themeMode = themeName == ThemeMode.dark.name
+        ? ThemeMode.dark
+        : ThemeMode.light;
+    return WorkspaceState(
+      documents: docs,
+      openTabs: openTabs,
+      activePageId: activePageId,
+      expandedTreeIds: expandedTreeIds,
+      isSidebarOpen: json['isSidebarOpen'] as bool? ?? true,
+      isFloatingToolbarVisible:
+          json['isFloatingToolbarVisible'] as bool? ?? false,
+      themeMode: themeMode,
+      nextIdCounter: json['nextIdCounter'] as int? ?? 1,
+    );
+  }
 }
 
 /// Manages document tabs, hierarchical tree state, theme, and block edits.
 class WorkspaceController extends Notifier<WorkspaceState> {
+  Timer? _saveTimer;
+  WorkspaceStorage? _storage;
+  bool _hasPendingSave = false;
+  bool _hasUserMutated = false;
+
   @override
   WorkspaceState build() {
+    _storage = ref.watch(workspaceStorageProvider);
+    _hasPendingSave = false;
+    _hasUserMutated = false;
+    ref.onDispose(() {
+      _saveTimer?.cancel();
+    });
+    if (_storage case final storage?) {
+      unawaited(_hydrate(storage));
+    }
     return WorkspaceState(
       documents: seedMonoNoteDocuments(),
       openTabs: const ['vision', 'tokens'],
       activePageId: 'vision',
       expandedTreeIds: const {'vision'},
     );
+  }
+
+  Future<void> _hydrate(WorkspaceStorage storage) async {
+    final loaded = await storage.load();
+    if (loaded == null || _hasUserMutated) return;
+    if (!ref.mounted) return;
+    state = loaded;
+  }
+
+  void _commitState(WorkspaceState next, {bool fromUser = true}) {
+    if (fromUser) _hasUserMutated = true;
+    state = next;
+    _scheduleSave();
+  }
+
+  void _scheduleSave() {
+    final storage = _storage;
+    if (storage == null) return;
+    _hasPendingSave = true;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 350), () {
+      _hasPendingSave = false;
+      unawaited(storage.save(state));
+    });
+  }
+
+  Future<void> flushSave() async {
+    final storage = _storage;
+    if (storage == null || !_hasPendingSave) return;
+    _saveTimer?.cancel();
+    _hasPendingSave = false;
+    await storage.save(state);
   }
 
   void openPage(String pageId) {
@@ -96,7 +198,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       }
       tabs.add(pageId);
     }
-    state = state.copyWith(openTabs: tabs, activePageId: pageId);
+    _commitState(state.copyWith(openTabs: tabs, activePageId: pageId));
   }
 
   void closeTab(String pageId) {
@@ -105,7 +207,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     final nextActive = state.activePageId == pageId
         ? tabs.first
         : state.activePageId;
-    state = state.copyWith(openTabs: tabs, activePageId: nextActive);
+    _commitState(state.copyWith(openTabs: tabs, activePageId: nextActive));
   }
 
   void cycleTab(int step) {
@@ -116,16 +218,18 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   void toggleSidebar() {
-    state = state.copyWith(isSidebarOpen: !state.isSidebarOpen);
+    _commitState(state.copyWith(isSidebarOpen: !state.isSidebarOpen));
   }
 
   void toggleInspector() {
-    state = state.copyWith(isInspectorOpen: !state.isInspectorOpen);
+    _commitState(state.copyWith(isInspectorOpen: !state.isInspectorOpen));
   }
 
   void toggleFloatingToolbar() {
-    state = state.copyWith(
-      isFloatingToolbarVisible: !state.isFloatingToolbarVisible,
+    _commitState(
+      state.copyWith(
+        isFloatingToolbarVisible: !state.isFloatingToolbarVisible,
+      ),
     );
   }
 
@@ -133,7 +237,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     final next = state.themeMode == ThemeMode.light
         ? ThemeMode.dark
         : ThemeMode.light;
-    state = state.copyWith(themeMode: next);
+    _commitState(state.copyWith(themeMode: next));
   }
 
   void toggleTreeExpand(String pageId) {
@@ -141,7 +245,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     if (!expanded.add(pageId)) {
       expanded.remove(pageId);
     }
-    state = state.copyWith(expandedTreeIds: expanded);
+    _commitState(state.copyWith(expandedTreeIds: expanded));
   }
 
   void toggleTodo(String blockId, {String? pageId}) {
@@ -188,6 +292,18 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     _replaceDocument(doc.copyWith(blocks: blocks, updatedLabel: '更新于 刚刚'));
   }
 
+  void moveBlockByOffset(String pageId, String blockId, int delta) {
+    final doc = state.documents[pageId];
+    if (doc == null || delta == 0) return;
+    final blocks = List<NoteBlock>.of(doc.blocks);
+    final index = blocks.indexWhere((block) => block.id == blockId);
+    if (index < 0) return;
+    final next = (index + delta).clamp(0, blocks.length - 1);
+    if (next == index) return;
+    blocks.insert(next, blocks.removeAt(index));
+    _replaceDocument(doc.copyWith(blocks: blocks, updatedLabel: '更新于 刚刚'));
+  }
+
   void moveBlock(
     String pageId,
     String blockId,
@@ -209,12 +325,15 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   NoteDocument? documentForMarkdownPath(String filePath) {
     for (final doc in state.documents.values) {
       final source = doc.markdownSource;
-      if (source != null && path.equals(source.path, filePath)) return doc;
+      if (source != null &&
+          (source.path == filePath || path.equals(source.path, filePath))) {
+        return doc;
+      }
     }
     return null;
   }
 
-  void openMarkdown(String filePath, String source) {
+  void openMarkdown(String filePath, String source, {String? displayName}) {
     final existing = documentForMarkdownPath(filePath);
     if (existing != null) {
       if (!existing.hasMarkdownChanges &&
@@ -228,6 +347,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
               path: filePath,
               source: source,
               savedBlocks: blocks,
+              displayName: displayName ?? existing.markdownSource?.displayName,
             ),
           ),
         );
@@ -235,19 +355,24 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       openPage(existing.id);
       return;
     }
-    _addMarkdownDocument(filePath, source, '从本地打开');
+    _addMarkdownDocument(filePath, source, '从本地打开', displayName: displayName);
   }
 
   void importMarkdown(String fileName, String source) =>
-      _addMarkdownDocument(fileName, source, '从浏览器导入');
+      _addMarkdownDocument(fileName, source, '从浏览器导入', displayName: fileName);
 
-  void _addMarkdownDocument(String filePath, String source, String label) {
+  void _addMarkdownDocument(
+    String filePath,
+    String source,
+    String label, {
+    String? displayName,
+  }) {
     final counter = state.nextIdCounter;
     final id = 'page-$counter';
     final blocks = MarkdownCodec().decode(source, id);
     final doc = NoteDocument(
       id: id,
-      title: path.basenameWithoutExtension(filePath),
+      title: path.basenameWithoutExtension(displayName ?? filePath),
       badge: 'Markdown',
       icon: NoteIconKind.file,
       tags: const [],
@@ -257,6 +382,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         path: filePath,
         source: source,
         savedBlocks: blocks,
+        displayName: displayName,
       ),
     );
     _replaceDocument(doc, nextCounter: counter + 1);
@@ -266,8 +392,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   void markMarkdownSaved(
     NoteDocument snapshot,
     String filePath,
-    String source,
-  ) {
+    String source, {
+    String? displayName,
+  }) {
     final current = state.documents[snapshot.id];
     if (current == null) return;
     _replaceDocument(
@@ -276,6 +403,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           path: filePath,
           source: source,
           savedBlocks: snapshot.blocks,
+          displayName: displayName ?? current.markdownSource?.displayName,
         ),
       ),
     );
@@ -333,6 +461,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           targetTitle: target.title,
           targetExcerpt: '点击卡片即可直接在画布内完成层级跳转…',
           targetIcon: target.icon,
+          targetIconColor: target.iconColor,
         );
       }(),
     };
@@ -343,11 +472,71 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     );
   }
 
-  void updateDocumentTitle(String newTitle) {
+  void updateDocumentTitle(String newTitle, {String? pageId}) {
     final trimmed = newTitle.trim();
     if (trimmed.isEmpty) return;
-    final doc = state.activeDocument;
-    _replaceDocument(doc.copyWith(title: trimmed, updatedLabel: '更新于 刚刚'));
+    final targetId = pageId ?? state.activePageId;
+    final doc = state.documents[targetId];
+    if (doc == null) return;
+    _updateDocumentAndReferences(
+      doc.copyWith(title: trimmed, updatedLabel: '更新于 刚刚'),
+      targetTitle: trimmed,
+    );
+  }
+
+  void updateDocumentIcon(
+    NoteIconKind icon, {
+    NoteIconColor? color,
+    String? pageId,
+  }) {
+    final targetId = pageId ?? state.activePageId;
+    final doc = state.documents[targetId];
+    if (doc == null) return;
+    final nextColor = color ?? doc.iconColor;
+    if (doc.icon == icon && doc.iconColor == nextColor) return;
+    _updateDocumentAndReferences(
+      doc.copyWith(
+        icon: icon,
+        iconColor: nextColor,
+        updatedLabel: '更新于 刚刚',
+      ),
+      targetIcon: icon,
+      targetIconColor: nextColor,
+    );
+  }
+
+  void _updateDocumentAndReferences(
+    NoteDocument updated, {
+    String? targetTitle,
+    NoteIconKind? targetIcon,
+    NoteIconColor? targetIconColor,
+  }) {
+    final docs = Map<String, NoteDocument>.from(state.documents);
+    docs[updated.id] = updated;
+    for (final entry in docs.entries.toList()) {
+      if (entry.key == updated.id) continue;
+      final hasRef = entry.value.blocks.any(
+        (b) =>
+            b.type == NoteBlockType.subpageCard &&
+            b.targetPageId == updated.id,
+      );
+      if (!hasRef) continue;
+      docs[entry.key] = entry.value.copyWith(
+        blocks: [
+          for (final block in entry.value.blocks)
+            if (block.type == NoteBlockType.subpageCard &&
+                block.targetPageId == updated.id)
+              block.copyWith(
+                targetTitle: targetTitle ?? block.targetTitle,
+                targetIcon: targetIcon ?? block.targetIcon,
+                targetIconColor: targetIconColor ?? block.targetIconColor,
+              )
+            else
+              block,
+        ],
+      );
+    }
+    _commitState(state.copyWith(documents: docs));
   }
 
   void deleteBlock(String blockId, {String? pageId}) {
@@ -398,22 +587,71 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     }
     tabs.add(pageId);
 
-    state = state.copyWith(
-      documents: docs,
-      openTabs: tabs,
-      activePageId: pageId,
-      expandedTreeIds: expanded,
-      nextIdCounter: counter + 1,
+    _commitState(
+      state.copyWith(
+        documents: docs,
+        openTabs: tabs,
+        activePageId: pageId,
+        expandedTreeIds: expanded,
+        nextIdCounter: counter + 1,
+      ),
     );
     return pageId;
+  }
+
+  void deletePage(String pageId) {
+    if (state.documents.length <= 1 || !state.documents.containsKey(pageId)) {
+      return;
+    }
+    final docs = Map<String, NoteDocument>.from(state.documents);
+    final removed = docs.remove(pageId)!;
+
+    // Detach from parent and re-parent any orphaned children to the removed page's parent.
+    if (removed.parentId case final parentId?
+        when docs.containsKey(parentId)) {
+      final parent = docs[parentId]!;
+      docs[parentId] = parent.copyWith(
+        childrenIds: [
+          for (final id in parent.childrenIds)
+            if (id != pageId) id,
+          for (final childId in removed.childrenIds)
+            if (docs.containsKey(childId)) childId,
+        ],
+      );
+    }
+    for (final childId in removed.childrenIds) {
+      if (docs[childId] case final child?) {
+        docs[childId] = child.copyWith(parentId: removed.parentId);
+      }
+    }
+
+    final tabs = state.openTabs.where((id) => id != pageId).toList();
+    if (tabs.isEmpty) {
+      tabs.add(docs.keys.first);
+    }
+    final nextActive = state.activePageId == pageId
+        ? tabs.first
+        : state.activePageId;
+    final expanded = Set<String>.from(state.expandedTreeIds)..remove(pageId);
+
+    _commitState(
+      state.copyWith(
+        documents: docs,
+        openTabs: tabs,
+        activePageId: nextActive,
+        expandedTreeIds: expanded,
+      ),
+    );
   }
 
   void _replaceDocument(NoteDocument updated, {int? nextCounter}) {
     final docs = Map<String, NoteDocument>.from(state.documents);
     docs[updated.id] = updated;
-    state = state.copyWith(
-      documents: docs,
-      nextIdCounter: nextCounter ?? state.nextIdCounter,
+    _commitState(
+      state.copyWith(
+        documents: docs,
+        nextIdCounter: nextCounter ?? state.nextIdCounter,
+      ),
     );
   }
 }

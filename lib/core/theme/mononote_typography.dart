@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +11,8 @@ class MonoNoteTypography {
   const MonoNoteTypography._();
 
   static const _webFont = 'Noto Sans SC';
+  static bool _webCoreLoaded = false;
+  static bool _webExtendedScheduled = false;
 
   static bool get _isAppleDesktop =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
@@ -16,13 +20,41 @@ class MonoNoteTypography {
   static bool get _isWindows =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
-  static Future<void> loadWebFonts() async {
+  static Future<void> _loadWebFontAssets(List<String> files) async {
     if (!kIsWeb) return;
     const directory = 'assets/fonts/noto-sans-sc';
-    await (FontLoader(_webFont)
-          ..addFont(rootBundle.load('$directory/NotoSansSC-Regular.otf'))
-          ..addFont(rootBundle.load('$directory/NotoSansSC-Bold.otf')))
-        .load();
+    final loadedBytes = await Future.wait([
+      for (final file in files) rootBundle.load('$directory/$file'),
+    ]);
+    final loader = FontLoader(_webFont);
+    for (final bytes in loadedBytes) {
+      loader.addFont(Future.value(bytes));
+    }
+    await loader.load();
+  }
+
+  /// Loads only the compact core CJK subset before first frame so Web starts fast.
+  static Future<void> loadWebFonts() async {
+    if (!kIsWeb || _webCoreLoaded) return;
+    _webCoreLoaded = true;
+    await _loadWebFontAssets(const [
+      'NotoSansSC-Regular-Core.woff2',
+      'NotoSansSC-Bold-Core.woff2',
+    ]);
+  }
+
+  /// Registers rare/extended CJK glyphs silently after the first frame paints.
+  static void scheduleWebExtendedFonts() {
+    if (!kIsWeb || _webExtendedScheduled) return;
+    _webExtendedScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(
+        _loadWebFontAssets(const [
+          'NotoSansSC-Regular-Ext.woff2',
+          'NotoSansSC-Bold-Ext.woff2',
+        ]).catchError((Object _) {}),
+      );
+    });
   }
 
   static List<String> get uiFallback => <String>[

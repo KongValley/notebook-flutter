@@ -18,6 +18,8 @@ class OutlineInspectorDrawer extends ConsumerWidget {
     final state = ref.watch(workspaceProvider);
     final controller = ref.read(workspaceProvider.notifier);
     final doc = state.activeDocument;
+    final compact = MediaQuery.sizeOf(context).width < 760;
+    final bottomInset = compact ? MediaQuery.paddingOf(context).bottom : 0.0;
 
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 240),
@@ -28,21 +30,21 @@ class OutlineInspectorDrawer extends ConsumerWidget {
       width: 220,
       child: IgnorePointer(
         ignoring: !state.isInspectorOpen,
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 180),
-          opacity: state.isInspectorOpen ? 1 : 0,
-          child: FrostedGlassSurface(
-            borderRadius: t.panelRadius,
-            strong: true,
-            border: Border.all(color: t.borderStrong),
-            shadows: [
-              BoxShadow(
-                color: t.floatShadowColor,
-                blurRadius: 28,
-                offset: const Offset(-4, 8),
-              ),
-            ],
-            padding: const EdgeInsets.all(12),
+        child: FrostedGlassSurface(
+          borderRadius: t.panelRadius,
+          strong: true,
+          border: Border.all(color: t.borderStrong),
+          shadows: [
+            BoxShadow(
+              color: t.floatShadowColor,
+              blurRadius: 28,
+              offset: const Offset(-4, 8),
+            ),
+          ],
+          padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + bottomInset),
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 180),
+            opacity: state.isInspectorOpen ? 1 : 0,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -60,10 +62,10 @@ class OutlineInspectorDrawer extends ConsumerWidget {
                       onTap: controller.toggleInspector,
                       borderRadius: BorderRadius.circular(5),
                       child: Padding(
-                        padding: const EdgeInsets.all(2),
+                        padding: const EdgeInsets.all(6),
                         child: Icon(
                           LucideIcons.x,
-                          size: 13,
+                          size: 14,
                           color: t.inkMuted,
                         ),
                       ),

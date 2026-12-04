@@ -5,23 +5,67 @@ import 'note_text.dart';
 
 /// Semantic icon keys mapped cleanly to Lucide vector icons.
 enum NoteIconKind {
-  book,
-  palette,
-  bolt,
-  layers,
-  sun,
-  inbox,
-  file;
+  book('书籍', LucideIcons.bookOpen),
+  palette('画板', LucideIcons.palette),
+  bolt('灵感', LucideIcons.zap),
+  layers('架构', LucideIcons.layers),
+  sun('随记', LucideIcons.sun),
+  inbox('收件箱', LucideIcons.inbox),
+  file('文档', LucideIcons.fileText),
+  notebook('笔记', LucideIcons.notebookPen),
+  feather('写作', LucideIcons.feather),
+  lightbulb('想法', LucideIcons.lightbulb),
+  sparkles('精选', LucideIcons.sparkles),
+  bookmark('书签', LucideIcons.bookmark),
+  star('星标', LucideIcons.star),
+  heart('收藏', LucideIcons.heart),
+  listTodo('清单', LucideIcons.listTodo),
+  calendar('日程', LucideIcons.calendar),
+  folder('文件夹', LucideIcons.folder),
+  code('代码', LucideIcons.code),
+  coffee('日常', LucideIcons.coffee),
+  rocket('计划', LucideIcons.rocket);
 
-  IconData get iconData => switch (this) {
-    NoteIconKind.book => LucideIcons.bookOpen,
-    NoteIconKind.palette => LucideIcons.palette,
-    NoteIconKind.bolt => LucideIcons.zap,
-    NoteIconKind.layers => LucideIcons.layers,
-    NoteIconKind.sun => LucideIcons.sun,
-    NoteIconKind.inbox => LucideIcons.inbox,
-    NoteIconKind.file => LucideIcons.fileText,
-  };
+  const NoteIconKind(this.label, this.iconData);
+
+  final String label;
+  final IconData iconData;
+}
+
+/// Curated stationery ink colors for page icons across light and dark themes.
+enum NoteIconColor {
+  terracotta('陶土橙', Color(0xFFC26D4A), Color(0xFFD98A68)),
+  amber('琥珀金', Color(0xFFB87624), Color(0xFFE0A44B)),
+  sage('苔藓绿', Color(0xFF4B7562), Color(0xFF78A890)),
+  teal('青黛青', Color(0xFF34747A), Color(0xFF66B2B8)),
+  slate('松烟蓝', Color(0xFF4F6882), Color(0xFF83A0BE)),
+  plum('藤萝紫', Color(0xFF7C5682), Color(0xFFB88DC0)),
+  rose('胭脂红', Color(0xFFB55062), Color(0xFFE07D8F)),
+  graphite('墨石灰', Color(0xFF5A524B), Color(0xFFA69D92));
+
+  const NoteIconColor(this.label, this.lightColor, this.darkColor);
+
+  final String label;
+  final Color lightColor;
+  final Color darkColor;
+
+  /// Resolves the crisp foreground tint matching the active theme brightness.
+  Color resolveForBrightness(Brightness brightness) =>
+      brightness == Brightness.dark ? darkColor : lightColor;
+
+  /// Resolves the subtle container fill matching MonoNote's icon badge surface.
+  Color softForBrightness(Brightness brightness) =>
+      resolveForBrightness(brightness).withValues(
+        alpha: brightness == Brightness.dark ? 0.18 : 0.13,
+      );
+}
+
+NoteIconColor? _parseIconColor(Object? raw) {
+  if (raw is! String) return null;
+  for (final color in NoteIconColor.values) {
+    if (color.name == raw) return color;
+  }
+  return null;
 }
 
 /// Supported block types inside MonoNote's rich block document canvas.
@@ -51,6 +95,7 @@ class NoteBlock {
     this.targetTitle,
     this.targetExcerpt,
     this.targetIcon,
+    this.targetIconColor,
   }) : _contents = (text, content);
 
   final String id;
@@ -66,6 +111,7 @@ class NoteBlock {
   final String? targetTitle;
   final String? targetExcerpt;
   final NoteIconKind? targetIcon;
+  final NoteIconColor? targetIconColor;
 
   NoteBlock copyWith({
     String? id,
@@ -77,6 +123,7 @@ class NoteBlock {
     String? targetTitle,
     String? targetExcerpt,
     NoteIconKind? targetIcon,
+    NoteIconColor? targetIconColor,
   }) {
     return NoteBlock(
       id: id ?? this.id,
@@ -93,6 +140,56 @@ class NoteBlock {
       targetTitle: targetTitle ?? this.targetTitle,
       targetExcerpt: targetExcerpt ?? this.targetExcerpt,
       targetIcon: targetIcon ?? this.targetIcon,
+      targetIconColor: targetIconColor ?? this.targetIconColor,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'type': type.name,
+    'content': content.toJson(),
+    if (checked) 'checked': true,
+    if (headingLevel != 2) 'headingLevel': headingLevel,
+    if (codeInfo.isNotEmpty) 'codeInfo': codeInfo,
+    if (originalMarkdown != null) 'originalMarkdown': originalMarkdown,
+    if (targetPageId != null) 'targetPageId': targetPageId,
+    if (targetTitle != null) 'targetTitle': targetTitle,
+    if (targetExcerpt != null) 'targetExcerpt': targetExcerpt,
+    if (targetIcon != null) 'targetIcon': targetIcon!.name,
+    if (targetIconColor != null) 'targetIconColor': targetIconColor!.name,
+  };
+
+  factory NoteBlock.fromJson(Map<String, Object?> json) {
+    final typeName = json['type'] as String? ?? NoteBlockType.paragraph.name;
+    final type = NoteBlockType.values.firstWhere(
+      (value) => value.name == typeName,
+      orElse: () => NoteBlockType.paragraph,
+    );
+    final iconName = json['targetIcon'] as String?;
+    final targetIcon = iconName == null
+        ? null
+        : NoteIconKind.values.cast<NoteIconKind?>().firstWhere(
+            (value) => value?.name == iconName,
+            orElse: () => null,
+          );
+    final targetIconColor = _parseIconColor(json['targetIconColor']);
+    final rawContent = json['content'];
+    final content = rawContent is Map<String, Object?>
+        ? NoteText.fromJson(rawContent)
+        : NoteText.plain(json['text'] as String? ?? '');
+    return NoteBlock(
+      id: json['id'] as String? ?? '',
+      type: type,
+      content: content,
+      checked: json['checked'] as bool? ?? false,
+      headingLevel: json['headingLevel'] as int? ?? 2,
+      codeInfo: json['codeInfo'] as String? ?? '',
+      originalMarkdown: json['originalMarkdown'] as String?,
+      targetPageId: json['targetPageId'] as String?,
+      targetTitle: json['targetTitle'] as String?,
+      targetExcerpt: json['targetExcerpt'] as String?,
+      targetIcon: targetIcon,
+      targetIconColor: targetIconColor,
     );
   }
 }
@@ -103,11 +200,42 @@ class MarkdownSource {
     required this.path,
     required this.source,
     required this.savedBlocks,
+    this.displayName,
   });
 
   final String path;
   final String source;
   final List<NoteBlock> savedBlocks;
+  final String? displayName;
+
+  String get fileName => displayName ?? path;
+
+  Map<String, Object?> toJson({required bool hasDirtyChanges}) => {
+    'path': path,
+    'source': source,
+    if (displayName != null) 'displayName': displayName,
+    if (hasDirtyChanges)
+      'savedBlocks': [for (final block in savedBlocks) block.toJson()],
+  };
+
+  factory MarkdownSource.fromJson(
+    Map<String, Object?> json, {
+    required List<NoteBlock> currentBlocks,
+  }) {
+    final rawSaved = json['savedBlocks'] as List<Object?>?;
+    final savedBlocks = rawSaved == null
+        ? currentBlocks
+        : List<NoteBlock>.unmodifiable([
+            for (final item in rawSaved.whereType<Map<String, Object?>>())
+              NoteBlock.fromJson(item),
+          ]);
+    return MarkdownSource(
+      path: json['path'] as String? ?? '',
+      source: json['source'] as String? ?? '',
+      savedBlocks: savedBlocks,
+      displayName: json['displayName'] as String?,
+    );
+  }
 }
 
 /// Immutable representation of a hierarchical note page.
@@ -118,6 +246,7 @@ class NoteDocument {
     required this.title,
     required this.badge,
     required this.icon,
+    this.iconColor = NoteIconColor.terracotta,
     required this.tags,
     required this.updatedLabel,
     required this.blocks,
@@ -133,6 +262,7 @@ class NoteDocument {
   final String title;
   final String badge;
   final NoteIconKind icon;
+  final NoteIconColor iconColor;
   final List<String> tags;
   final String updatedLabel;
   final List<NoteBlock> blocks;
@@ -169,6 +299,7 @@ class NoteDocument {
     String? title,
     String? badge,
     NoteIconKind? icon,
+    NoteIconColor? iconColor,
     List<String>? tags,
     String? updatedLabel,
     List<NoteBlock>? blocks,
@@ -183,6 +314,7 @@ class NoteDocument {
       title: title ?? this.title,
       badge: badge ?? this.badge,
       icon: icon ?? this.icon,
+      iconColor: iconColor ?? this.iconColor,
       tags: tags ?? this.tags,
       updatedLabel: updatedLabel ?? this.updatedLabel,
       blocks: blocks ?? this.blocks,
@@ -190,6 +322,63 @@ class NoteDocument {
       isQuickLink: isQuickLink ?? this.isQuickLink,
       quickCount: quickCount ?? this.quickCount,
       markdownSource: markdownSource ?? this.markdownSource,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    if (parentId != null) 'parentId': parentId,
+    'title': title,
+    'badge': badge,
+    'icon': icon.name,
+    if (iconColor != NoteIconColor.terracotta) 'iconColor': iconColor.name,
+    'tags': tags,
+    'updatedLabel': updatedLabel,
+    'blocks': [for (final block in blocks) block.toJson()],
+    if (childrenIds.isNotEmpty) 'childrenIds': childrenIds,
+    if (isQuickLink) 'isQuickLink': true,
+    if (quickCount != null) 'quickCount': quickCount,
+    if (markdownSource != null)
+      'markdownSource': markdownSource!.toJson(
+        hasDirtyChanges: hasMarkdownChanges,
+      ),
+  };
+
+  factory NoteDocument.fromJson(Map<String, Object?> json) {
+    final iconName = json['icon'] as String? ?? NoteIconKind.file.name;
+    final icon = NoteIconKind.values.firstWhere(
+      (value) => value.name == iconName,
+      orElse: () => NoteIconKind.file,
+    );
+    final rawBlocks = json['blocks'] as List<Object?>? ?? const [];
+    final blocks = List<NoteBlock>.unmodifiable([
+      for (final item in rawBlocks.whereType<Map<String, Object?>>())
+        NoteBlock.fromJson(item),
+    ]);
+    final rawSource = json['markdownSource'];
+    return NoteDocument(
+      id: json['id'] as String? ?? '',
+      parentId: json['parentId'] as String?,
+      title: json['title'] as String? ?? '未命名笔记',
+      badge: json['badge'] as String? ?? '笔记',
+      icon: icon,
+      iconColor: _parseIconColor(json['iconColor']) ?? NoteIconColor.terracotta,
+      tags: [
+        for (final tag in (json['tags'] as List<Object?>? ?? const []))
+          if (tag is String) tag,
+      ],
+      updatedLabel: json['updatedLabel'] as String? ?? '',
+      blocks: blocks,
+      childrenIds: [
+        for (final childId
+            in (json['childrenIds'] as List<Object?>? ?? const []))
+          if (childId is String) childId,
+      ],
+      isQuickLink: json['isQuickLink'] as bool? ?? false,
+      quickCount: json['quickCount'] as int?,
+      markdownSource: rawSource is Map<String, Object?>
+          ? MarkdownSource.fromJson(rawSource, currentBlocks: blocks)
+          : null,
     );
   }
 }

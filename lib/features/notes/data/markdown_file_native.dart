@@ -1,11 +1,31 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 
 import '../state/workspace_controller.dart';
+import 'android_document_channel.dart';
 import 'markdown_codec.dart';
 import 'markdown_file_format.dart';
+
+bool get usesCustomAndroidPicker => !kIsWeb && Platform.isAndroid;
+
+Future<void> openMarkdownFromPlatform(
+  WorkspaceController controller, {
+  AndroidDocumentChannel androidChannel = const AndroidDocumentChannel(),
+}) async {
+  final picked = await androidChannel.openMarkdownDocument();
+  if (picked == null) return;
+  final existing = controller.documentForMarkdownPath(picked.uri);
+  if (existing != null && existing.hasMarkdownChanges) {
+    controller.openPage(existing.id);
+    return;
+  }
+  final source = _decodePickedMarkdownBytes(picked.bytes);
+  controller.openMarkdown(picked.uri, source, displayName: picked.name);
+}
 
 Future<void> openMarkdown(WorkspaceController controller, XFile picked) async {
   final file = File(path.normalize(path.absolute(picked.path)));
@@ -21,7 +41,17 @@ Future<String?> saveMarkdown(
   WorkspaceState Function() read,
   WorkspaceController controller, {
   required bool saveAs,
+  AndroidDocumentChannel androidChannel = const AndroidDocumentChannel(),
 }) async {
+  if (usesCustomAndroidPicker) {
+    return _saveMarkdownAndroid(
+      read,
+      controller,
+      saveAs: saveAs,
+      androidChannel: androidChannel,
+    );
+  }
+
   final active = read().activeDocument;
   var filePath = saveAs ? null : active.markdownSource?.path;
   if (filePath == null) {
@@ -57,6 +87,100 @@ Future<String?> saveMarkdown(
     await _verifySource(file, expectedSource);
   }
   return path.basename(filePath);
+}
+
+Future<String?> _saveMarkdownAndroid(
+  WorkspaceState Function() read,
+  WorkspaceController controller, {
+  required bool saveAs,
+  required AndroidDocumentChannel androidChannel,
+}) async {
+  final active = read().activeDocument;
+  final existingSource = active.markdownSource;
+  final hasWritableUri =
+      !saveAs &&
+      existingSource != null &&
+      existingSource.path.startsWith('content://');
+
+  String targetUri;
+  String displayName;
+  String? expectedSource;
+
+  if (hasWritableUri) {
+    targetUri = existingSource.path;
+    displayName = existingSource.fileName;
+    expectedSource = existingSource.source;
+  } else {
+    final picked = await androidChannel.pickSaveDocument(
+      suggestedName: markdownFileName(active.title),
+      mimeType: 'text/markdown',
+    );
+    if (picked == null) return null;
+    targetUri = picked.uri;
+    displayName = picked.name;
+    expectedSource = null;
+  }
+
+  final existing = controller.documentForMarkdownPath(targetUri);
+  if (existing != null && existing.id != active.id) {
+    throw const FormatException('目标文件已在另一个标签页打开。');
+  }
+
+  final doc = read().documents[active.id]!;
+  if (expectedSource == null || doc.hasMarkdownChanges) {
+    if (expectedSource != null) {
+      await _verifyAndroidSource(androidChannel, targetUri, expectedSource);
+    }
+    final encoded = MarkdownCodec().encode(doc);
+    await androidChannel.writeDocumentBytes(
+      targetUri,
+      Uint8List.fromList(utf8.encode(encoded)),
+    );
+    controller.markMarkdownSaved(
+      doc,
+      targetUri,
+      encoded,
+      displayName: displayName,
+    );
+  } else {
+    await _verifyAndroidSource(androidChannel, targetUri, expectedSource);
+  }
+  return displayName;
+}
+
+Future<void> shareMarkdown(
+  WorkspaceState Function() read, {
+  AndroidDocumentChannel androidChannel = const AndroidDocumentChannel(),
+}) async {
+  final doc = read().activeDocument;
+  final encoded = MarkdownCodec().encode(doc);
+  await androidChannel.shareFile(
+    fileName: markdownFileName(doc.title),
+    mimeType: 'text/markdown',
+    bytes: Uint8List.fromList(utf8.encode(encoded)),
+  );
+}
+
+String _decodePickedMarkdownBytes(Uint8List bytes) {
+  if (bytes.contains(0)) {
+    throw const FormatException('所选文件包含二进制内容，请选择 UTF-8 编码的 Markdown 文件。');
+  }
+  try {
+    return decodeMarkdownFile(bytes);
+  } on FormatException {
+    throw const FormatException('仅支持 UTF-8 编码的 Markdown 或纯文本文件。');
+  }
+}
+
+Future<void> _verifyAndroidSource(
+  AndroidDocumentChannel androidChannel,
+  String uri,
+  String expected,
+) async {
+  final bytes = await androidChannel.readDocumentBytes(uri);
+  if (_decodePickedMarkdownBytes(bytes) != expected) {
+    throw const FormatException('原文件已在外部被修改，请另存为 Markdown。');
+  }
 }
 
 Future<String> _readFile(File file) async =>

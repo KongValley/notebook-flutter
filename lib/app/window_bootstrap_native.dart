@@ -2,11 +2,15 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
+
+bool get _isDesktop =>
+    !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
 
 /// Resolves the active desktop window, returning null in headless/test VMs.
 Window? _currentDesktopWindow() {
-  if (kIsWeb || !(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+  if (!_isDesktop) {
     return null;
   }
   try {
@@ -18,8 +22,13 @@ Window? _currentDesktopWindow() {
   }
 }
 
-/// Configures the frameless unified titlebar and window bounds on startup.
+/// Configures the frameless unified titlebar and window bounds on desktop, or
+/// edge-to-edge system bars on Android.
 Future<void> configureDesktopWindow() async {
+  if (!kIsWeb && Platform.isAndroid) {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    return;
+  }
   final window = _currentDesktopWindow();
   if (window == null) return;
 
@@ -60,9 +69,11 @@ void _minimizeDesktopWindow() {
   } catch (_) {}
 }
 
-Widget desktopWindowFrame(Widget child) => VirtualWindowFrame(child: child);
+Widget desktopWindowFrame(Widget child) =>
+    _isDesktop ? VirtualWindowFrame(child: child) : child;
 
-Widget desktopDragRegion(Widget child) => DragToMoveArea(child: child);
+Widget desktopDragRegion(Widget child) =>
+    _isDesktop ? DragToMoveArea(child: child) : child;
 
 class DesktopWindowButtons extends StatefulWidget {
   const DesktopWindowButtons({super.key, required this.brightness});

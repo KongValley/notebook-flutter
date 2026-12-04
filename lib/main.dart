@@ -11,4 +11,5 @@ Future<void> main() async {
   await MonoNoteTypography.loadWebFonts();
 
   runApp(const ProviderScope(child: MonoNoteApp()));
+  MonoNoteTypography.scheduleWebExtendedFonts();
 }

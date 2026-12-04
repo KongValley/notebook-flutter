@@ -21,12 +21,14 @@ class InlineBlockEditor extends StatefulWidget {
     required this.style,
     required this.onChanged,
     this.codeInfo,
+    this.tapGroupId,
   });
 
   final NoteText content;
   final TextStyle style;
   final ValueChanged<NoteText> onChanged;
   final String? codeInfo;
+  final Object? tapGroupId;
 
   @override
   State<InlineBlockEditor> createState() => _InlineBlockEditorState();
@@ -78,8 +80,9 @@ class _InlineBlockEditorState extends State<InlineBlockEditor> {
   @override
   Widget build(BuildContext context) {
     final isCode = widget.codeInfo != null;
+    final tapGroup = widget.tapGroupId ?? _controller;
     final field = TextField(
-      groupId: _controller,
+      groupId: tapGroup,
       controller: _controller,
       focusNode: _focus,
       maxLines: null,
@@ -107,7 +110,7 @@ class _InlineBlockEditorState extends State<InlineBlockEditor> {
           field,
           if (_focus.hasFocus)
             TextFieldTapRegion(
-              groupId: _controller,
+              groupId: tapGroup,
               child: ListenableBuilder(
                 listenable: _controller,
                 builder: (context, child) => Align(
@@ -115,6 +118,7 @@ class _InlineBlockEditorState extends State<InlineBlockEditor> {
                   child: _FormatButtons(
                     controller: _controller,
                     onToggle: _toggle,
+                    onDismissKeyboard: _focus.unfocus,
                   ),
                 ),
               ),
@@ -126,17 +130,27 @@ class _InlineBlockEditorState extends State<InlineBlockEditor> {
 }
 
 class _FormatButtons extends StatelessWidget {
-  const _FormatButtons({required this.controller, required this.onToggle});
+  const _FormatButtons({
+    required this.controller,
+    required this.onToggle,
+    required this.onDismissKeyboard,
+  });
 
   final _BlockEditingController controller;
   final ValueChanged<NoteMark> onToggle;
+  final VoidCallback onDismissKeyboard;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.monoTokens;
     final platform = Theme.of(context).platform;
+    final touch =
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+    final width = touch ? 34.0 : 28.0;
+    final height = touch ? 30.0 : 26.0;
+
     return Container(
-      margin: const EdgeInsets.only(top: 4),
+      margin: const EdgeInsets.only(top: 6),
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
         color: tokens.surfaceCard,
@@ -158,8 +172,8 @@ class _FormatButtons extends StatelessWidget {
                   borderRadius: BorderRadius.circular(4),
                   onTap: () => onToggle(mark),
                   child: Container(
-                    width: 28,
-                    height: 26,
+                    width: width,
+                    height: height,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: controller.isMarked(mark)
@@ -172,6 +186,35 @@ class _FormatButtons extends StatelessWidget {
                 ),
               ),
             ),
+          if (touch) ...[
+            Container(
+              width: 1,
+              height: 16,
+              margin: const EdgeInsets.symmetric(horizontal: 2),
+              color: tokens.borderSubtle,
+            ),
+            Tooltip(
+              message: '收起键盘',
+              child: Semantics(
+                button: true,
+                child: InkWell(
+                  key: const ValueKey('format-dismiss-keyboard'),
+                  canRequestFocus: false,
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: onDismissKeyboard,
+                  child: SizedBox(
+                    width: width,
+                    height: height,
+                    child: Icon(
+                      LucideIcons.chevronDown,
+                      size: 15,
+                      color: tokens.inkSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

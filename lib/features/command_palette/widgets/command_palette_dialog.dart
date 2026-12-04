@@ -10,19 +10,27 @@ import '../../../core/widgets/frosted_glass_surface.dart';
 import '../../../core/widgets/shortcuts_dialog.dart';
 import '../../notes/data/markdown_files.dart';
 import '../../notes/data/note_exports.dart';
+import '../../notes/models/note_models.dart';
 import '../../notes/state/workspace_controller.dart';
 
 /// Opens MonoNote's frosted global command palette (`Ctrl/Cmd + K`).
 Future<void> showMonoCommandPalette(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  final compact = size.width < 600 || size.height < 560;
   return showDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: 0.24),
-    builder: (_) => Dialog(
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 64),
-      alignment: Alignment.topCenter,
-      child: _CommandPaletteModal(workspaceContext: context),
+    builder: (_) => SafeArea(
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: compact ? 14 : 24,
+          vertical: compact ? 16 : 48,
+        ),
+        alignment: Alignment.topCenter,
+        child: _CommandPaletteModal(workspaceContext: context),
+      ),
     ),
   );
 }
@@ -30,15 +38,19 @@ Future<void> showMonoCommandPalette(BuildContext context) {
 class _CommandItem {
   const _CommandItem({
     required this.icon,
+    this.iconColor,
     required this.label,
     required this.hint,
     required this.onExecute,
+    this.isShortcutHint = false,
   });
 
   final IconData icon;
+  final NoteIconColor? iconColor;
   final String label;
   final String hint;
   final VoidCallback onExecute;
+  final bool isShortcutHint;
 }
 
 class _CommandPaletteModal extends ConsumerStatefulWidget {
@@ -69,6 +81,9 @@ class _CommandPaletteModalState extends ConsumerState<_CommandPaletteModal> {
     final files = ref.read(markdownFilesProvider);
     final exports = ref.read(noteExportsProvider);
     final platform = Theme.of(context).platform;
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    final touch =
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
     final workspaceContext = widget.workspaceContext;
 
     _CommandItem command(
@@ -81,17 +96,22 @@ class _CommandPaletteModalState extends ConsumerState<_CommandPaletteModal> {
       label: label ?? shortcut.label,
       hint: shortcut.keys(platform),
       onExecute: execute,
+      isShortcutHint: true,
     );
 
     final commands = <_CommandItem>[
-      command(
-        MonoShortcut.help,
-        LucideIcons.keyboard,
-        () => showMonoShortcuts(workspaceContext),
-      ),
+      if (!compact || !touch)
+        command(
+          MonoShortcut.help,
+          LucideIcons.keyboard,
+          () => showMonoShortcuts(workspaceContext),
+        ),
       for (final doc in state.documents.values)
         _CommandItem(
           icon: doc.icon.iconData,
+          iconColor: doc.iconColor == NoteIconColor.terracotta
+              ? null
+              : doc.iconColor,
           label: '打开页面：${doc.title}',
           hint: doc.badge,
           onExecute: () => controller.openPage(doc.id),
@@ -134,12 +154,13 @@ class _CommandPaletteModalState extends ConsumerState<_CommandPaletteModal> {
         controller.toggleTheme,
         label: t.isDark ? '切换到晨曦素笺（浅色纸感）' : '切换到松烟夜读（暗色墨韵）',
       ),
-      command(
-        MonoShortcut.sidebar,
-        LucideIcons.panelLeft,
-        controller.toggleSidebar,
-        label: state.isSidebarOpen ? '折叠左侧浮动磨砂栏' : '展开左侧浮动磨砂栏',
-      ),
+      if (!compact)
+        command(
+          MonoShortcut.sidebar,
+          LucideIcons.panelLeft,
+          controller.toggleSidebar,
+          label: state.isSidebarOpen ? '折叠左侧浮动磨砂栏' : '展开左侧浮动磨砂栏',
+        ),
       command(
         MonoShortcut.outline,
         LucideIcons.alignLeft,
@@ -194,46 +215,60 @@ class _CommandPaletteModalState extends ConsumerState<_CommandPaletteModal> {
                       ),
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
+                  InkWell(
+                    key: const ValueKey('command-palette-close'),
+                    onTap: () => Navigator.of(context).pop(),
+                    borderRadius: BorderRadius.circular(5),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: t.inkMuted.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(color: t.borderSubtle),
+                      ),
+                      child: compact || touch
+                          ? Icon(
+                              LucideIcons.x,
+                              size: 13,
+                              color: t.inkSecondary,
+                            )
+                          : Text('ESC', style: MonoNoteTypography.micro(t)),
                     ),
-                    decoration: BoxDecoration(
-                      color: t.inkMuted.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: t.borderSubtle),
-                    ),
-                    child: Text('ESC', style: MonoNoteTypography.micro(t)),
                   ),
                 ],
               ),
             ),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 360),
-              child: filtered.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Text(
-                        '没有匹配的页面或命令',
-                        style: MonoNoteTypography.cardExcerpt(t),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 360),
+                child: filtered.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          '没有匹配的页面或命令',
+                          style: MonoNoteTypography.cardExcerpt(t),
+                        ),
+                      )
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.all(6),
+                        itemCount: filtered.length,
+                        itemBuilder: (context, index) {
+                          final item = filtered[index];
+                          return _CommandRow(
+                            item: item,
+                            hideShortcutHint: compact,
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              item.onExecute();
+                            },
+                          );
+                        },
                       ),
-                    )
-                  : ListView.builder(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.all(6),
-                      itemCount: filtered.length,
-                      itemBuilder: (context, index) {
-                        final item = filtered[index];
-                        return _CommandRow(
-                          item: item,
-                          onTap: () {
-                            Navigator.of(context).pop();
-                            item.onExecute();
-                          },
-                        );
-                      },
-                    ),
+              ),
             ),
           ],
         ),
@@ -243,10 +278,15 @@ class _CommandPaletteModalState extends ConsumerState<_CommandPaletteModal> {
 }
 
 class _CommandRow extends StatefulWidget {
-  const _CommandRow({required this.item, required this.onTap});
+  const _CommandRow({
+    required this.item,
+    required this.onTap,
+    this.hideShortcutHint = false,
+  });
 
   final _CommandItem item;
   final VoidCallback onTap;
+  final bool hideShortcutHint;
 
   @override
   State<_CommandRow> createState() => _CommandRowState();
@@ -258,13 +298,18 @@ class _CommandRowState extends State<_CommandRow> {
   @override
   Widget build(BuildContext context) {
     final t = context.monoTokens;
+    final showHint =
+        widget.item.hint.isNotEmpty &&
+        (!widget.hideShortcutHint || !widget.item.isShortcutHint);
+
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
+        behavior: HitTestBehavior.opaque,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: _hovered ? t.accentSoft : Colors.transparent,
             borderRadius: BorderRadius.circular(t.pillRadius),
@@ -274,7 +319,12 @@ class _CommandRowState extends State<_CommandRow> {
               Icon(
                 widget.item.icon,
                 size: 14,
-                color: _hovered ? t.accentPrimary : t.inkSecondary,
+                color: _hovered
+                    ? t.accentPrimary
+                    : (widget.item.iconColor?.resolveForBrightness(
+                            t.brightness,
+                          ) ??
+                          t.inkSecondary),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -287,19 +337,24 @@ class _CommandRowState extends State<_CommandRow> {
                   ).copyWith(color: _hovered ? t.accentPrimary : t.inkPrimary),
                 ),
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: t.inkMuted.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(5),
-                  border: Border.all(color: t.borderSubtle),
+              if (showHint) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: t.inkMuted.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: t.borderSubtle),
+                  ),
+                  child: Text(
+                    widget.item.hint,
+                    style: MonoNoteTypography.micro(t).copyWith(fontSize: 11),
+                  ),
                 ),
-                child: Text(
-                  widget.item.hint,
-                  style: MonoNoteTypography.micro(t).copyWith(fontSize: 11),
-                ),
-              ),
+              ],
             ],
           ),
         ),

@@ -92,4 +92,24 @@ class NoteText {
 
   bool sameAs(NoteText other) =>
       text == other.text && listEquals(runs, other.runs);
+
+  Map<String, Object?> toJson() => {
+    'text': text,
+    if (runs.isNotEmpty)
+      'runs': [
+        for (final run in runs) {'text': run.text, 'marks': run.marks},
+      ],
+  };
+
+  factory NoteText.fromJson(Map<String, Object?> json) {
+    final text = json['text'] as String? ?? '';
+    final rawRuns = json['runs'] as List<Object?>?;
+    if (rawRuns == null || rawRuns.isEmpty) {
+      return NoteText.plain(text);
+    }
+    return NoteText.fromRuns([
+      for (final item in rawRuns.whereType<Map<String, Object?>>())
+        (text: item['text'] as String? ?? '', marks: item['marks'] as int? ?? 0),
+    ]);
+  }
 }

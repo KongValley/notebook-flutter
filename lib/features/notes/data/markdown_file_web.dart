@@ -7,6 +7,10 @@ import '../state/workspace_controller.dart';
 import 'markdown_codec.dart';
 import 'markdown_file_format.dart';
 
+bool get usesCustomAndroidPicker => false;
+
+Future<void> openMarkdownFromPlatform(WorkspaceController controller) async {}
+
 Future<void> openMarkdown(WorkspaceController controller, XFile picked) async {
   controller.importMarkdown(
     picked.name,
@@ -30,3 +34,5 @@ Future<String?> saveMarkdown(
   controller.markMarkdownSaved(doc, name, source);
   return name;
 }
+
+Future<void> shareMarkdown(WorkspaceState Function() read) async {}

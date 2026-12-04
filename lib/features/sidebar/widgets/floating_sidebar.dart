@@ -7,6 +7,7 @@ import '../../../core/theme/mononote_tokens.dart';
 import '../../../core/theme/mononote_typography.dart';
 import '../../../core/widgets/frosted_glass_surface.dart';
 import '../../notes/models/note_models.dart';
+import '../../notes/presentation/note_dialogs.dart';
 import '../../notes/state/workspace_controller.dart';
 
 /// Collapsible floating frosted glass sidebar hosting quick links, hierarchical
@@ -22,6 +23,7 @@ class FloatingSidebar extends ConsumerWidget {
     final state = ref.watch(workspaceProvider);
     final controller = ref.read(workspaceProvider.notifier);
     final isOpen = inDrawer || state.isSidebarOpen;
+    final panelWidth = inDrawer ? 232.0 : 224.0;
 
     void closeMenu() {
       if (inDrawer) Scaffold.of(context).closeDrawer();
@@ -32,30 +34,108 @@ class FloatingSidebar extends ConsumerWidget {
       closeMenu();
     }
 
+    Future<void> showPageActions(NoteDocument doc) async {
+      final action = await showModalBottomSheet<String>(
+        context: context,
+        builder: (sheetContext) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(LucideIcons.pencil, size: 18),
+                title: const Text('重命名笔记'),
+                onTap: () => Navigator.of(sheetContext).pop('rename'),
+              ),
+              ListTile(
+                leading: Icon(
+                  doc.icon.iconData,
+                  size: 18,
+                  color: doc.iconColor.resolveForBrightness(t.brightness),
+                ),
+                title: const Text('更换页面图标与颜色'),
+                onTap: () => Navigator.of(sheetContext).pop('icon'),
+              ),
+              ListTile(
+                leading: const Icon(LucideIcons.filePlus, size: 18),
+                title: const Text('新建子页面'),
+                onTap: () => Navigator.of(sheetContext).pop('child'),
+              ),
+              if (state.documents.length > 1)
+                ListTile(
+                  leading: Icon(
+                    LucideIcons.trash2,
+                    size: 18,
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                  title: Text(
+                    '删除页面',
+                    style: TextStyle(
+                      color: Theme.of(sheetContext).colorScheme.error,
+                    ),
+                  ),
+                  onTap: () => Navigator.of(sheetContext).pop('delete'),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (!context.mounted || action == null) return;
+      switch (action) {
+        case 'rename':
+          controller.openPage(doc.id);
+          await showRenameNoteDialog(
+            context,
+            initialTitle: doc.title,
+            onConfirm: (title) =>
+                controller.updateDocumentTitle(title, pageId: doc.id),
+          );
+        case 'icon':
+          controller.openPage(doc.id);
+          await showNoteIconPickerDialog(
+            context,
+            currentIcon: doc.icon,
+            currentColor: doc.iconColor,
+            onSelect: (icon, color) => controller.updateDocumentIcon(
+              icon,
+              color: color,
+              pageId: doc.id,
+            ),
+          );
+        case 'child':
+          controller.createPage(parentId: doc.id);
+          closeMenu();
+        case 'delete':
+          controller.deletePage(doc.id);
+      }
+    }
+
     return AnimatedContainer(
       duration: const Duration(milliseconds: 260),
       curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-      width: isOpen ? 224 : 0,
+      width: isOpen ? panelWidth : 0,
       margin: EdgeInsets.only(right: isOpen && !inDrawer ? 8 : 0),
-      child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 180),
-        opacity: isOpen ? 1 : 0,
-        child: IgnorePointer(
-          ignoring: !isOpen,
+      child: IgnorePointer(
+        ignoring: !isOpen,
+        child: ClipRect(
           child: OverflowBox(
             alignment: Alignment.topLeft,
-            minWidth: 224,
-            maxWidth: 224,
+            minWidth: panelWidth,
+            maxWidth: panelWidth,
             child: FrostedGlassSurface(
               borderRadius: t.panelRadius,
+              strong: inDrawer,
+              border: inDrawer ? Border.all(color: t.borderStrong) : null,
               shadows: [
                 BoxShadow(
-                  color: t.paperShadowColor,
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
+                  color: inDrawer ? t.floatShadowColor : t.paperShadowColor,
+                  blurRadius: inDrawer ? 28 : 18,
+                  offset: Offset(inDrawer ? 4 : 0, inDrawer ? 8 : 6),
                 ),
               ],
-              child: Column(
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 180),
+                opacity: isOpen ? 1 : 0,
+                child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
@@ -74,7 +154,9 @@ class FloatingSidebar extends ConsumerWidget {
                             hasChildren: false,
                             isExpanded: false,
                             indentLevel: 0,
+                            compactTouch: inDrawer,
                             onTap: () => openPage(doc.id),
+                            onLongPress: () => showPageActions(doc),
                           ),
                         const SizedBox(height: 14),
                         _SectionHeader(
@@ -88,10 +170,10 @@ class FloatingSidebar extends ConsumerWidget {
                               },
                               borderRadius: BorderRadius.circular(5),
                               child: Padding(
-                                padding: const EdgeInsets.all(2),
+                                padding: EdgeInsets.all(inDrawer ? 6 : 2),
                                 child: Icon(
                                   LucideIcons.plus,
-                                  size: 13,
+                                  size: inDrawer ? 16 : 13,
                                   color: t.inkMuted,
                                 ),
                               ),
@@ -105,6 +187,7 @@ class FloatingSidebar extends ConsumerWidget {
                             state: state,
                             controller: controller,
                             onOpenPage: openPage,
+                            onLongPressPage: showPageActions,
                             indentLevel: 0,
                           ),
                         const SizedBox(height: 14),
@@ -174,11 +257,12 @@ class FloatingSidebar extends ConsumerWidget {
                               Text('本地工作区', style: MonoNoteTypography.micro(t)),
                           ],
                         ),
-                        Text('v0.1', style: MonoNoteTypography.micro(t)),
+                        Text('v1.2', style: MonoNoteTypography.micro(t)),
                       ],
                     ),
                   ),
                 ],
+                ),
               ),
             ),
           ),
@@ -192,6 +276,7 @@ class FloatingSidebar extends ConsumerWidget {
     required WorkspaceState state,
     required WorkspaceController controller,
     required ValueChanged<String> onOpenPage,
+    required ValueChanged<NoteDocument> onLongPressPage,
     required int indentLevel,
   }) {
     final hasChildren = doc.childrenIds.isNotEmpty;
@@ -203,7 +288,9 @@ class FloatingSidebar extends ConsumerWidget {
         hasChildren: hasChildren,
         isExpanded: isExpanded,
         indentLevel: indentLevel,
+        compactTouch: inDrawer,
         onTap: () => onOpenPage(doc.id),
+        onLongPress: () => onLongPressPage(doc),
         onToggleExpand: hasChildren
             ? () => controller.toggleTreeExpand(doc.id)
             : null,
@@ -220,6 +307,7 @@ class FloatingSidebar extends ConsumerWidget {
               state: state,
               controller: controller,
               onOpenPage: onOpenPage,
+              onLongPressPage: onLongPressPage,
               indentLevel: indentLevel + 1,
             ),
           );
@@ -264,6 +352,8 @@ class _SidebarPageTile extends StatefulWidget {
     required this.isExpanded,
     required this.indentLevel,
     required this.onTap,
+    this.compactTouch = false,
+    this.onLongPress,
     this.onToggleExpand,
   });
 
@@ -272,7 +362,9 @@ class _SidebarPageTile extends StatefulWidget {
   final bool hasChildren;
   final bool isExpanded;
   final int indentLevel;
+  final bool compactTouch;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final VoidCallback? onToggleExpand;
 
   @override
@@ -291,20 +383,23 @@ class _SidebarPageTileState extends State<_SidebarPageTile> {
     final fgColor = widget.isActive
         ? t.accentPrimary
         : (_hovered ? t.inkPrimary : t.inkSecondary);
+    final verticalPad = widget.compactTouch ? 8.5 : 6.0;
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 110),
           margin: const EdgeInsets.only(bottom: 2),
           padding: EdgeInsets.only(
             left: 8.0 + widget.indentLevel * 16.0,
             right: 8,
-            top: 6,
-            bottom: 6,
+            top: verticalPad,
+            bottom: verticalPad,
           ),
           decoration: BoxDecoration(
             color: bgColor,
@@ -317,17 +412,28 @@ class _SidebarPageTileState extends State<_SidebarPageTile> {
                   onTap: widget.onToggleExpand,
                   behavior: HitTestBehavior.opaque,
                   child: Padding(
-                    padding: const EdgeInsets.only(right: 4),
+                    padding: EdgeInsets.fromLTRB(
+                      0,
+                      widget.compactTouch ? 3 : 0,
+                      widget.compactTouch ? 7 : 4,
+                      widget.compactTouch ? 3 : 0,
+                    ),
                     child: Icon(
                       widget.isExpanded
                           ? LucideIcons.chevronDown
                           : LucideIcons.chevronRight,
-                      size: 12,
+                      size: widget.compactTouch ? 14 : 12,
                       color: fgColor.withValues(alpha: 0.75),
                     ),
                   ),
                 ),
-              Icon(widget.doc.icon.iconData, size: 13.5, color: fgColor),
+              Icon(
+                widget.doc.icon.iconData,
+                size: widget.compactTouch ? 15 : 13.5,
+                color: widget.doc.iconColor == NoteIconColor.terracotta
+                    ? fgColor
+                    : widget.doc.iconColor.resolveForBrightness(t.brightness),
+              ),
               const SizedBox(width: 7),
               Expanded(
                 child: Text(

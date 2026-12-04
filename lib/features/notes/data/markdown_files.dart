@@ -24,6 +24,10 @@ class MarkdownFiles {
   bool _busy = false;
 
   Future<void> open(BuildContext context) => _run(context, '打开失败', () async {
+    if (platform.usesCustomAndroidPicker) {
+      await platform.openMarkdownFromPlatform(_controller());
+      return;
+    }
     final picked = await openFile(acceptedTypeGroups: markdownFileTypes);
     if (picked != null) await platform.openMarkdown(_controller(), picked);
   });
@@ -39,6 +43,10 @@ class MarkdownFiles {
           _message(context, '${kIsWeb ? '已发起下载' : '已保存'} · $name');
         }
       });
+
+  Future<void> share(BuildContext context) => _run(context, '分享失败', () async {
+    await platform.shareMarkdown(_read);
+  });
 
   Future<void> _run(
     BuildContext context,

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.1.1+3
+version: 1.2.0+4
 
 environment:
   sdk: ^3.13.5
@@ -67,10 +67,13 @@ flutter:
 
   assets:
     - assets/logo/mononote_logo.png
-    - assets/logo/mononote_logo_showcase.png
-    - path: assets/fonts/noto-sans-sc/NotoSansSC-Regular.otf
+    - path: assets/fonts/noto-sans-sc/NotoSansSC-Regular-Core.woff2
       platforms: [web]
-    - path: assets/fonts/noto-sans-sc/NotoSansSC-Bold.otf
+    - path: assets/fonts/noto-sans-sc/NotoSansSC-Bold-Core.woff2
+      platforms: [web]
+    - path: assets/fonts/noto-sans-sc/NotoSansSC-Regular-Ext.woff2
+      platforms: [web]
+    - path: assets/fonts/noto-sans-sc/NotoSansSC-Bold-Ext.woff2
       platforms: [web]
     - path: assets/fonts/noto-sans-sc/OFL.txt
       platforms: [web]
