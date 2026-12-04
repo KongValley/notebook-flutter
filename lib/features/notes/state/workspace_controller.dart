@@ -169,6 +169,25 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     _replaceDocument(doc.copyWith(blocks: blocks, updatedLabel: '更新于 刚刚'));
   }
 
+  void updateCodeLanguage(String pageId, String blockId, String language) {
+    final doc = state.documents[pageId];
+    if (doc == null) return;
+    final index = doc.blocks.indexWhere((block) => block.id == blockId);
+    if (index < 0) return;
+    final block = doc.blocks[index];
+    if (block.type != NoteBlockType.code) return;
+    final info = block.codeInfo.trimLeft();
+    final suffixStart = info.indexOf(RegExp(r'\s'));
+    final suffix = suffixStart < 0 ? '' : info.substring(suffixStart);
+    final nextInfo = language == 'auto' && suffix.isEmpty
+        ? ''
+        : '$language$suffix';
+    if (nextInfo == block.codeInfo) return;
+    final blocks = List<NoteBlock>.of(doc.blocks);
+    blocks[index] = block.copyWith(codeInfo: nextInfo);
+    _replaceDocument(doc.copyWith(blocks: blocks, updatedLabel: '更新于 刚刚'));
+  }
+
   void moveBlock(
     String pageId,
     String blockId,

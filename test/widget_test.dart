@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show Tristate;
+import 'dart:ui' show ImageByteFormat, Tristate, instantiateImageCodec;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -13,9 +13,11 @@ import 'package:mononote/core/theme/mononote_tokens.dart';
 import 'package:mononote/core/widgets/mononote_logo_mark.dart';
 import 'package:mononote/features/editor/widgets/paper_editor_canvas.dart';
 import 'package:mononote/features/inspector/widgets/outline_inspector_drawer.dart';
+import 'package:mononote/features/notes/data/markdown_codec.dart';
 import 'package:mononote/features/notes/data/markdown_files.dart';
 import 'package:mononote/features/notes/data/note_exports.dart';
 import 'package:mononote/features/notes/models/note_text.dart';
+import 'package:mononote/features/notes/presentation/code_highlight.dart';
 import 'package:mononote/features/notes/state/workspace_controller.dart';
 import 'package:mononote/features/shell/widgets/mono_titlebar.dart';
 
@@ -359,6 +361,90 @@ void main() {
     );
   });
 
+  testWidgets('highlights code during editing and saves the chosen language', (
+    tester,
+  ) async {
+    final container = await pumpMonoNote(tester);
+    final controller = container.read(workspaceProvider.notifier);
+    const sample = '// MonoNote 代码片段\nfinal ready = true;';
+    const source = '# 示例\n\n```auto title=sample\n$sample\n```\n';
+    controller.openMarkdown('sample.md', source);
+    await tester.pumpAndSettle();
+
+    final document = container.read(workspaceProvider).activeDocument;
+    final field = find.descendant(
+      of: find.byKey(ValueKey('block-edit-${document.blocks.last.id}')),
+      matching: find.byType(TextField),
+    );
+    final editable = find.descendant(
+      of: field,
+      matching: find.byType(EditableText),
+    );
+    TextSpan renderedCode() =>
+        tester.state<EditableTextState>(editable).renderEditable.text!
+            as TextSpan;
+    Color? colorOf(String text) => renderedCode().children!
+        .whereType<TextSpan>()
+        .firstWhere((span) => span.text == text)
+        .style
+        ?.color;
+
+    expect(inCanvas('自动识别'), findsOneWidget);
+    expect(renderedCode().toPlainText(), sample);
+    expect(
+      highlightCode(sample, ''),
+      contains((text: 'final', tone: CodeTone.keyword)),
+    );
+    final light = colorOf('final');
+    expect(light, CodeTone.keyword.style(MonoNoteThemeTokens.light).color);
+    expect(colorOf('true'), isNot(light));
+
+    controller.toggleTheme();
+    await tester.pumpAndSettle();
+    expect(
+      colorOf('final'),
+      CodeTone.keyword.style(MonoNoteThemeTokens.dark).color,
+    );
+
+    await tester.showKeyboard(field);
+    final changed = sample.replaceFirst('true', '2026');
+    final start = changed.indexOf('2026');
+    tester.testTextInput.updateEditingValue(
+      TextEditingValue(
+        text: changed,
+        selection: TextSelection.collapsed(offset: start + 4),
+        composing: TextRange(start: start, end: start + 4),
+      ),
+    );
+    await tester.pump();
+    expect(renderedCode().toPlainText(), changed);
+    final composing = renderedCode().children!.whereType<TextSpan>().firstWhere(
+      (span) => span.text == '2026',
+    );
+    expect(composing.style!.decoration, TextDecoration.underline);
+    expect(
+      composing.style!.color,
+      CodeTone.number.style(MonoNoteThemeTokens.dark).color,
+    );
+
+    await tester.tap(find.byTooltip('代码语言'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('纯文本'));
+    await tester.pumpAndSettle();
+    expect(renderedCode().toPlainText(), changed);
+    expect(
+      renderedCode().children!.every((span) => span.style?.color == null),
+      isTrue,
+    );
+
+    final updated = container.read(workspaceProvider).activeDocument;
+    expect(updated.hasMarkdownChanges, isTrue);
+    expect(
+      MarkdownCodec().encode(updated),
+      contains('```text title=sample\n$changed\n```'),
+    );
+  });
+
   testWidgets('drags a subpage card before a text block using its grip', (
     tester,
   ) async {
@@ -431,7 +517,10 @@ void main() {
     final context = tester.element(find.byType(PaperEditorCanvas));
     final controller = container.read(workspaceProvider.notifier);
     final longBlock = List.generate(72, (index) => '第 $index 行').join('\n');
-    controller.importMarkdown('完整笔记.md', '# 示例\n\n```text\n$longBlock\n```\n');
+    controller.importMarkdown(
+      '完整笔记.md',
+      '# 示例\n\n```dart\nfinal ready = true;\n```\n\n```text\n$longBlock\n```\n',
+    );
     final folder = Directory.systemTemp.createTempSync('mononote-export-test-');
     addTearDown(() => folder.deleteSync(recursive: true));
     final png = File('${folder.path}/完整笔记.png');
@@ -457,6 +546,28 @@ void main() {
     final pngBytes = png.readAsBytesSync();
     expect(pngBytes.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
     expect(ByteData.sublistView(pngBytes).getUint32(20), greaterThan(2000));
+    final hasKeywordColor = await tester.runAsync(() async {
+      final codec = await instantiateImageCodec(pngBytes);
+      final frame = await codec.getNextFrame();
+      try {
+        final data = (await frame.image.toByteData(
+          format: ImageByteFormat.rawRgba,
+        ))!;
+        final argb = CodeTone.keyword
+            .style(MonoNoteThemeTokens.light)
+            .color!
+            .toARGB32();
+        final rgba = ((argb & 0xffffff) << 8) | (argb >> 24);
+        for (var offset = 0; offset < data.lengthInBytes; offset += 4) {
+          if (data.getUint32(offset) == rgba) return true;
+        }
+        return false;
+      } finally {
+        frame.image.dispose();
+        codec.dispose();
+      }
+    });
+    expect(hasKeywordColor, isTrue);
     final pdfText = latin1.decode(pdf.readAsBytesSync());
     expect(pdfText, startsWith('%PDF-'));
     expect(RegExp(r'/Type\s*/Page\b').allMatches(pdfText), hasLength(2));

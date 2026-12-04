@@ -5,6 +5,7 @@ import '../../../core/theme/mononote_tokens.dart';
 import '../../../core/theme/mononote_typography.dart';
 import '../../notes/models/note_models.dart';
 import '../../notes/models/note_text.dart';
+import '../../notes/presentation/code_highlight.dart';
 import 'inline_block_editor.dart';
 
 /// Renders a single document block with subtle hover drag/action affordances.
@@ -16,6 +17,7 @@ class NoteBlockItem extends StatefulWidget {
     required this.onOpenSubpage,
     required this.onDeleteBlock,
     required this.onChange,
+    required this.onChangeCodeLanguage,
     required this.onMove,
     this.inCardGrid = false,
   });
@@ -25,6 +27,7 @@ class NoteBlockItem extends StatefulWidget {
   final ValueChanged<String> onOpenSubpage;
   final VoidCallback onDeleteBlock;
   final ValueChanged<NoteText> onChange;
+  final ValueChanged<String> onChangeCodeLanguage;
   final void Function(String sourceId, String targetId, {required bool after})
   onMove;
   final bool inCardGrid;
@@ -189,12 +192,12 @@ class _NoteBlockItemState extends State<NoteBlockItem> {
 
   Widget _buildContent(MonoNoteThemeTokens t) {
     final block = widget.block;
-    Widget editor(TextStyle style, {bool rich = true}) => InlineBlockEditor(
+    Widget editor(TextStyle style, {String? codeInfo}) => InlineBlockEditor(
       key: ValueKey('block-edit-${block.id}'),
       content: block.content,
       style: style,
       onChanged: widget.onChange,
-      rich: rich,
+      codeInfo: codeInfo,
     );
     final body = MonoNoteTypography.body(t);
     return AnimatedContainer(
@@ -236,10 +239,18 @@ class _NoteBlockItemState extends State<NoteBlockItem> {
           ),
         ),
         NoteBlockType.code || NoteBlockType.markdown => _CodeBlockView(
-          label: block.type == NoteBlockType.markdown
-              ? 'Markdown 源文'
-              : block.codeInfo,
-          child: editor(MonoNoteTypography.code(t), rich: false),
+          header: block.type == NoteBlockType.markdown
+              ? Text('Markdown 源文', style: MonoNoteTypography.micro(t))
+              : _CodeLanguageMenu(
+                  codeInfo: block.codeInfo,
+                  onSelected: widget.onChangeCodeLanguage,
+                ),
+          child: editor(
+            MonoNoteTypography.code(t),
+            codeInfo: block.type == NoteBlockType.markdown
+                ? 'markdown'
+                : block.codeInfo,
+          ),
         ),
         NoteBlockType.subpageCard => SubpageCardView(
           title: block.targetTitle ?? '子页面',
@@ -522,9 +533,9 @@ class _TodoView extends StatelessWidget {
 }
 
 class _CodeBlockView extends StatelessWidget {
-  const _CodeBlockView({required this.label, required this.child});
+  const _CodeBlockView({required this.header, required this.child});
 
-  final String label;
+  final Widget header;
   final Widget child;
 
   @override
@@ -541,12 +552,55 @@ class _CodeBlockView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (label.isNotEmpty) ...[
-            Text(label, style: MonoNoteTypography.micro(t)),
-            const SizedBox(height: 4),
-          ],
+          Align(alignment: Alignment.centerLeft, child: header),
+          const SizedBox(height: 4),
           child,
         ],
+      ),
+    );
+  }
+}
+
+class _CodeLanguageMenu extends StatelessWidget {
+  const _CodeLanguageMenu({required this.codeInfo, required this.onSelected});
+
+  final String codeInfo;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.monoTokens;
+    final language = codeLanguageId(codeInfo);
+    final label = codeLanguageLabels[language] ?? language;
+    final style = MonoNoteTypography.micro(tokens)
+        .copyWith(color: tokens.inkSecondary);
+    return PopupMenuButton<String>(
+      tooltip: '代码语言',
+      initialValue: language,
+      onSelected: (selected) {
+        if (selected != language) onSelected(selected);
+      },
+      itemBuilder: (context) => [
+        for (final MapEntry(key: id, value: name) in codeLanguageLabels.entries)
+          PopupMenuItem(value: id, child: Text(name)),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                style: style,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 3),
+            Icon(LucideIcons.chevronDown, size: 12, color: style.color),
+          ],
+        ),
       ),
     );
   }

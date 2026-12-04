@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/mononote_shortcuts.dart';
 import '../../../core/theme/mononote_tokens.dart';
 import '../../notes/models/note_text.dart';
+import '../../notes/presentation/code_highlight.dart';
 import '../../notes/presentation/note_mark_style.dart';
 
 const _markActions = [
@@ -19,13 +20,13 @@ class InlineBlockEditor extends StatefulWidget {
     required this.content,
     required this.style,
     required this.onChanged,
-    this.rich = true,
+    this.codeInfo,
   });
 
   final NoteText content;
   final TextStyle style;
   final ValueChanged<NoteText> onChanged;
-  final bool rich;
+  final String? codeInfo;
 
   @override
   State<InlineBlockEditor> createState() => _InlineBlockEditorState();
@@ -38,13 +39,14 @@ class _InlineBlockEditorState extends State<InlineBlockEditor> {
   @override
   void initState() {
     super.initState();
-    _controller = _BlockEditingController(widget.content);
+    _controller = _BlockEditingController(widget.content, widget.codeInfo);
     _focus.addListener(_onFocusChanged);
   }
 
   @override
   void didUpdateWidget(InlineBlockEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _controller.codeInfo = widget.codeInfo;
     if (!_controller.content.sameAs(widget.content)) {
       _controller.setContent(widget.content);
     }
@@ -75,17 +77,24 @@ class _InlineBlockEditorState extends State<InlineBlockEditor> {
 
   @override
   Widget build(BuildContext context) {
+    final isCode = widget.codeInfo != null;
     final field = TextField(
       groupId: _controller,
       controller: _controller,
       focusNode: _focus,
       maxLines: null,
       keyboardType: TextInputType.multiline,
+      autocorrect: !isCode,
+      enableSuggestions: !isCode,
+      smartDashesType: isCode ? SmartDashesType.disabled : null,
+      smartQuotesType: isCode ? SmartQuotesType.disabled : null,
       style: widget.style,
       onChanged: (_) => widget.onChanged(_controller.content),
-      decoration: const InputDecoration.collapsed(hintText: '输入内容…'),
+      decoration: InputDecoration.collapsed(
+        hintText: isCode ? '输入代码…' : '输入内容…',
+      ),
     );
-    if (!widget.rich) return field;
+    if (isCode) return field;
     final platform = Theme.of(context).platform;
     return CallbackShortcuts(
       bindings: {
@@ -170,10 +179,31 @@ class _FormatButtons extends StatelessWidget {
 }
 
 class _BlockEditingController extends TextEditingController {
-  _BlockEditingController(this.content) : super(text: content.text);
+  _BlockEditingController(this.content, this.codeInfo)
+    : super(text: content.text);
 
   NoteText content;
   int? typingMarks;
+  String? codeInfo;
+  (String, String)? _highlightSource;
+  List<CodeRun> _codeRuns = const [];
+
+  Iterable<(String, TextStyle?)> _styledRuns(MonoNoteThemeTokens tokens) sync* {
+    if (codeInfo case final info?) {
+      final source = (text, info);
+      if (_highlightSource != source) {
+        _codeRuns = highlightCode(text, info);
+        _highlightSource = source;
+      }
+      for (final run in _codeRuns) {
+        yield (run.text, run.tone?.style(tokens));
+      }
+    } else {
+      for (final run in content.runs) {
+        yield (run.text, noteMarkStyle(run.marks, tokens));
+      }
+    }
+  }
 
   void setContent(NoteText next) {
     content = next;
@@ -279,7 +309,7 @@ class _BlockEditingController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
-    if (content.runs.isEmpty) {
+    if (codeInfo == null && content.runs.isEmpty) {
       return super.buildTextSpan(
         context: context,
         style: style,
@@ -292,28 +322,27 @@ class _BlockEditingController extends TextEditingController {
     final spans = <TextSpan>[];
     final tokens = context.monoTokens;
     var offset = 0;
-    for (final run in content.runs) {
-      final runStyle = noteMarkStyle(run.marks, tokens);
-      final next = offset + run.text.length;
+    for (final (text, runStyle) in _styledRuns(tokens)) {
+      final next = offset + text.length;
       if (underlined && next > composing.start && offset < composing.end) {
-        final start = (composing.start - offset).clamp(0, run.text.length);
-        final end = (composing.end - offset).clamp(0, run.text.length);
+        final start = (composing.start - offset).clamp(0, text.length);
+        final end = (composing.end - offset).clamp(0, text.length);
         spans.addAll([
-          TextSpan(text: run.text.substring(0, start), style: runStyle),
+          TextSpan(text: text.substring(0, start), style: runStyle),
           TextSpan(
-            text: run.text.substring(start, end),
-            style: runStyle.copyWith(
+            text: text.substring(start, end),
+            style: (runStyle ?? const TextStyle()).copyWith(
               decoration: TextDecoration.combine([
                 style?.decoration ?? TextDecoration.none,
-                runStyle.decoration ?? TextDecoration.none,
+                runStyle?.decoration ?? TextDecoration.none,
                 TextDecoration.underline,
               ]),
             ),
           ),
-          TextSpan(text: run.text.substring(end), style: runStyle),
+          TextSpan(text: text.substring(end), style: runStyle),
         ]);
       } else {
-        spans.add(TextSpan(text: run.text, style: runStyle));
+        spans.add(TextSpan(text: text, style: runStyle));
       }
       offset = next;
     }

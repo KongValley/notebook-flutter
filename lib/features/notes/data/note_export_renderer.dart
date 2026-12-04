@@ -10,6 +10,7 @@ import '../../../core/theme/mononote_tokens.dart';
 import '../../../core/theme/mononote_typography.dart';
 import '../models/note_models.dart';
 import '../models/note_text.dart';
+import '../presentation/code_highlight.dart';
 import '../presentation/note_mark_style.dart';
 
 const _paperWidth = 720.0;
@@ -149,8 +150,16 @@ class _ExportLayout {
                   style: MonoNoteTypography.micro(_tokens),
                 ),
               TextSpan(
-                text: block.text,
                 style: MonoNoteTypography.code(_tokens),
+                children: [
+                  for (final run in highlightCode(
+                    block.text,
+                    block.type == NoteBlockType.markdown
+                        ? 'markdown'
+                        : block.codeInfo,
+                  ))
+                    TextSpan(text: run.text, style: run.tone?.style(_tokens)),
+                ],
               ),
             ],
           ),

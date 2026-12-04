@@ -177,6 +177,12 @@ class _PaperEditorCanvasState extends ConsumerState<PaperEditorCanvas>
                                     controller.deleteBlock(id, pageId: doc.id),
                                 onChangeBlock: (id, content) => controller
                                     .updateBlockContent(doc.id, id, content),
+                                onChangeCodeLanguage: (id, language) =>
+                                    controller.updateCodeLanguage(
+                                      doc.id,
+                                      id,
+                                      language,
+                                    ),
                                 onMoveBlock:
                                     (source, target, {required after}) =>
                                         controller.moveBlock(
@@ -235,6 +241,7 @@ class _DocumentScrollBody extends StatefulWidget {
     required this.onOpenSubpage,
     required this.onDeleteBlock,
     required this.onChangeBlock,
+    required this.onChangeCodeLanguage,
     required this.onMoveBlock,
   });
 
@@ -246,6 +253,7 @@ class _DocumentScrollBody extends StatefulWidget {
   final ValueChanged<String> onOpenSubpage;
   final ValueChanged<String> onDeleteBlock;
   final void Function(String, NoteText) onChangeBlock;
+  final void Function(String, String) onChangeCodeLanguage;
   final void Function(String, String, {required bool after}) onMoveBlock;
 
   @override
@@ -382,6 +390,8 @@ class _DocumentScrollBodyState extends State<_DocumentScrollBody> {
         onOpenSubpage: widget.onOpenSubpage,
         onDeleteBlock: () => widget.onDeleteBlock(block.id),
         onChange: (content) => widget.onChangeBlock(block.id, content),
+        onChangeCodeLanguage: (language) =>
+            widget.onChangeCodeLanguage(block.id, language),
         onMove: widget.onMoveBlock,
         inCardGrid: inCardGrid,
       );

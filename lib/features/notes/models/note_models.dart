@@ -72,6 +72,7 @@ class NoteBlock {
     NoteBlockType? type,
     NoteText? content,
     bool? checked,
+    String? codeInfo,
     String? targetPageId,
     String? targetTitle,
     String? targetExcerpt,
@@ -84,8 +85,8 @@ class NoteBlock {
       content: content ?? _contents.$2,
       checked: checked ?? this.checked,
       headingLevel: headingLevel,
-      codeInfo: codeInfo,
-      originalMarkdown: content == null && checked == null
+      codeInfo: codeInfo ?? this.codeInfo,
+      originalMarkdown: content == null && checked == null && codeInfo == null
           ? originalMarkdown
           : null,
       targetPageId: targetPageId ?? this.targetPageId,
