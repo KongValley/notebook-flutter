@@ -9,6 +9,7 @@ import 'package:mononote/app/app.dart';
 import 'package:mononote/features/notes/data/turso_client.dart';
 import 'package:mononote/features/notes/data/turso_config.dart';
 import 'package:mononote/features/notes/data/turso_workspace_storage.dart';
+import 'package:mononote/features/notes/data/workspace_merge.dart';
 import 'package:mononote/features/notes/models/note_models.dart';
 import 'package:mononote/features/notes/models/note_text.dart';
 import 'package:mononote/features/notes/state/turso_sync_controller.dart';
@@ -195,6 +196,235 @@ void main() {
     expect(configStore.saved?.token, 'test-bearer-token');
     expect(db.notes.length, container.read(workspaceProvider).documents.length);
   });
+
+  testWidgets('auto-syncs on compact mobile launch before sidebar drawer opens', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = _FakeTursoPipelineServer();
+    final repo = TursoWorkspaceRepository(client: TursoClient(httpClient: db.client));
+    final cloudController = ProviderContainer();
+    addTearDown(cloudController.dispose);
+    final notifier = cloudController.read(workspaceProvider.notifier);
+    final syncedPageId = notifier.createPage(title: '手机自动同步页面');
+    notifier.updateBlockContent(
+      syncedPageId,
+      cloudController.read(workspaceProvider).documents[syncedPageId]!.blocks.first.id,
+      const NoteText.plain('移动端首屏直接拉取到云端内容'),
+    );
+    await repo.save(const TursoConfig(token: 'mobile-token'), cloudController.read(workspaceProvider));
+
+    final configStore = _MemoryTursoConfigStore()
+      ..saved = const TursoConfig(token: 'mobile-token');
+    final phoneContainer = ProviderContainer(
+      overrides: [
+        tursoClientProvider.overrideWithValue(TursoClient(httpClient: db.client)),
+        tursoConfigStoreProvider.overrideWithValue(configStore),
+      ],
+    );
+    addTearDown(phoneContainer.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: phoneContainer,
+        child: const MonoNoteApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('手机自动同步页面'), findsWidgets);
+    expect(find.textContaining('移动端首屏直接拉取到云端内容'), findsOneWidget);
+    expect(phoneContainer.read(tursoSyncProvider).phase, TursoSyncPhase.synced);
+  });
+
+  testWidgets('merges multi-device offline creations and edits without deleting remote notes', (
+    tester,
+  ) async {
+    final db = _FakeTursoPipelineServer();
+    final repoB = TursoWorkspaceRepository(client: TursoClient(httpClient: db.client));
+
+    // Seed cloud from Device B with an edit on `tokens` and a brand-new page.
+    final devB = ProviderContainer();
+    addTearDown(devB.dispose);
+    final ctrlB = devB.read(workspaceProvider.notifier);
+    ctrlB.updateBlockContent(
+      'tokens',
+      devB.read(workspaceProvider).documents['tokens']!.blocks.first.id,
+      const NoteText.plain('设备 B 离线修改的 tokens'),
+    );
+    final pageBId = ctrlB.createPage(title: '设备 B 离线新建笔记');
+    await repoB.save(const TursoConfig(token: 'tok'), devB.read(workspaceProvider));
+
+    // Device A starts independently, edits `vision`, and creates another page.
+    final configStoreA = _MemoryTursoConfigStore();
+    final devA = ProviderContainer(
+      overrides: [
+        tursoClientProvider.overrideWithValue(TursoClient(httpClient: db.client)),
+        tursoConfigStoreProvider.overrideWithValue(configStoreA),
+      ],
+    );
+    addTearDown(devA.dispose);
+    final ctrlA = devA.read(workspaceProvider.notifier);
+    ctrlA.updateBlockContent(
+      'vision',
+      devA.read(workspaceProvider).documents['vision']!.blocks.first.id,
+      const NoteText.plain('设备 A 离线修改的 vision'),
+    );
+    final pageAId = ctrlA.createPage(title: '设备 A 离线新建笔记');
+
+    final message = await devA.read(tursoSyncProvider.notifier).connectAndSync(
+      url: TursoConfig.defaultUrl,
+      token: 'tok',
+      autoSync: true,
+    );
+
+    final merged = devA.read(workspaceProvider);
+    expect(merged.documents.containsKey(pageAId), isTrue);
+    expect(merged.documents.containsKey(pageBId), isTrue);
+    expect(merged.documents['vision']!.blocks.first.text, '设备 A 离线修改的 vision');
+    expect(merged.documents['tokens']!.blocks.first.text, '设备 B 离线修改的 tokens');
+    expect(devA.read(tursoSyncProvider).hasConflicts, isFalse);
+    expect(message, contains('Turso'));
+    expect(db.notes.containsKey(pageAId), isTrue);
+    expect(db.notes.containsKey(pageBId), isTrue);
+  });
+
+  test('preserves a conflict copy when local and cloud modify the same synced note', () {
+    final baseDocs = seedMonoNoteDocuments();
+    final baseHashes = {
+      for (final e in baseDocs.entries) e.key: stableNoteSyncHash(e.value),
+    };
+    final baseToken = baseDocs['tokens']!;
+
+    final local = WorkspaceState(
+      documents: {
+        ...baseDocs,
+        'tokens': baseToken.copyWith(
+          updatedAt: 2000,
+          blocks: [
+            baseToken.blocks.first.copyWith(content: const NoteText.plain('本机较新修改')),
+            ...baseToken.blocks.skip(1),
+          ],
+        ),
+      },
+      openTabs: const ['vision', 'tokens'],
+      activePageId: 'tokens',
+      expandedTreeIds: const {'vision'},
+      syncedNoteHashes: baseHashes,
+    );
+
+    final cloudToken = baseToken.copyWith(
+      updatedAt: 1000,
+      blocks: [
+        baseToken.blocks.first.copyWith(content: const NoteText.plain('云端较旧修改')),
+        ...baseToken.blocks.skip(1),
+      ],
+    );
+    final cloudDocs = {...baseDocs, 'tokens': cloudToken};
+    final cloud = TursoCloudSnapshot(
+      workspace: WorkspaceState(
+        documents: cloudDocs,
+        openTabs: const ['vision', 'tokens'],
+        activePageId: 'tokens',
+        expandedTreeIds: const {'vision'},
+      ),
+      noteHashes: {
+        for (final e in cloudDocs.entries) e.key: stableNoteSyncHash(e.value),
+      },
+      tombstones: const {},
+    );
+
+    final res = mergeWorkspaceStates(
+      local: local,
+      cloud: cloud,
+      localHasUserMutated: true,
+      now: DateTime(2026, 12, 6, 17, 45),
+    );
+
+    expect(res.report.hasConflicts, isTrue);
+    expect(res.mergedState.documents['tokens']!.blocks.first.text, '本机较新修改');
+    final copy = res.mergedState.documents.values.singleWhere(
+      (d) => d.badge == '冲突副本',
+    );
+    expect(copy.title, contains('冲突副本 17:45'));
+    expect(copy.blocks.first.text, '云端较旧修改');
+    expect(res.noteIdsToUpload, containsAll(['tokens', copy.id]));
+  });
+
+  test('applies deletion tombstones while protecting newer offline edits and offline pre-delete work', () {
+    final baseDocs = seedMonoNoteDocuments();
+    final baseHashes = {
+      for (final e in baseDocs.entries) e.key: stableNoteSyncHash(e.value),
+    };
+
+    // Remote deleted `daily` and `inbox` at t=5000.
+    // Locally `daily` is untouched (`updatedAt=0`), while `inbox` was edited at t=9000,
+    // and `tokens` had an offline edit at t=4000 BEFORE a remote delete at t=5000.
+    final editedInbox = baseDocs['inbox']!.copyWith(
+      updatedAt: 9000,
+      blocks: [
+        baseDocs['inbox']!.blocks.first.copyWith(content: const NoteText.plain('离线更新后应复活')),
+      ],
+    );
+    final editedTokens = baseDocs['tokens']!.copyWith(
+      updatedAt: 4000,
+      blocks: [
+        baseDocs['tokens']!.blocks.first.copyWith(content: const NoteText.plain('删前离线编辑')),
+      ],
+    );
+    final local = WorkspaceState(
+      documents: {
+        ...baseDocs,
+        'inbox': editedInbox,
+        'tokens': editedTokens,
+      },
+      openTabs: const ['vision', 'daily', 'inbox', 'tokens'],
+      activePageId: 'vision',
+      expandedTreeIds: const {'vision'},
+      syncedNoteHashes: baseHashes,
+    );
+
+    final cloudDocs = {
+      for (final e in baseDocs.entries)
+        if (e.key != 'daily' && e.key != 'inbox' && e.key != 'tokens') e.key: e.value,
+    };
+    final cloud = TursoCloudSnapshot(
+      workspace: WorkspaceState(
+        documents: cloudDocs,
+        openTabs: const ['vision'],
+        activePageId: 'vision',
+        expandedTreeIds: const {'vision'},
+      ),
+      noteHashes: {
+        for (final e in cloudDocs.entries) e.key: stableNoteSyncHash(e.value),
+      },
+      tombstones: const {
+        'daily': 5000,
+        'inbox': 5000,
+        'tokens': 5000,
+      },
+    );
+
+    final res = mergeWorkspaceStates(
+      local: local,
+      cloud: cloud,
+      localHasUserMutated: true,
+      now: DateTime(2026, 12, 6, 17, 50),
+    );
+
+    expect(res.mergedState.documents.containsKey('daily'), isFalse);
+    expect(res.mergedState.documents['inbox']!.blocks.first.text, '离线更新后应复活');
+    expect(res.noteIdsToUpload, contains('inbox'));
+    expect(res.mergedState.documents.containsKey('tokens'), isFalse);
+    final tokenCopy = res.mergedState.documents.values.singleWhere(
+      (d) => d.badge == '冲突副本',
+    );
+    expect(tokenCopy.blocks.first.text, '删前离线编辑');
+  });
 }
 
 class _MemoryTursoConfigStore implements TursoConfigStore {
@@ -214,6 +444,7 @@ class _FakeTursoPipelineServer {
   final Map<String, Map<String, Object?>> meta = {};
   final Map<String, Map<String, Object?>> notes = {};
   final List<Map<String, Object?>> blocks = [];
+  final Map<String, int> tombstones = {};
   final List<String> executedStatements = [];
 
   MockClient get client => MockClient((request) async {
@@ -341,6 +572,20 @@ class _FakeTursoPipelineServer {
     } else if (sql.startsWith('DELETE FROM mononote_notes WHERE id NOT IN')) {
       final keep = args.toSet();
       notes.removeWhere((k, _) => !keep.contains(k));
+    } else if (sql.startsWith('SELECT note_id, deleted_at FROM mononote_note_tombstones')) {
+      return _rowsResult(
+        const ['note_id', 'deleted_at'],
+        [
+          for (final entry in tombstones.entries) [entry.key, entry.value],
+        ],
+      );
+    } else if (sql.startsWith('INSERT INTO mononote_note_tombstones')) {
+      final id = args[0] as String;
+      final ts = args[1] as int;
+      final prev = tombstones[id] ?? 0;
+      tombstones[id] = ts > prev ? ts : prev;
+    } else if (sql.startsWith('DELETE FROM mononote_note_tombstones WHERE note_id = ?')) {
+      tombstones.remove(args[0]);
     }
     return _rowsResult(const [], const []);
   }

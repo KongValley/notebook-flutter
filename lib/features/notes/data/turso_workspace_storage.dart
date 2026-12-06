@@ -7,6 +7,7 @@ import '../models/note_models.dart';
 import '../state/workspace_controller.dart';
 import 'turso_client.dart';
 import 'turso_config.dart';
+import 'workspace_merge.dart';
 
 /// Relational SQLite-backed workspace repository over Turso Hrana v2 HTTP.
 class TursoWorkspaceRepository {
@@ -70,7 +71,15 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
       'CREATE INDEX IF NOT EXISTS idx_mononote_blocks_note '
       'ON mononote_blocks(note_id, position)',
     ),
+    TursoStatement('''
+CREATE TABLE IF NOT EXISTS mononote_note_tombstones (
+  note_id TEXT PRIMARY KEY,
+  deleted_at INTEGER NOT NULL
+)'''),
   ];
+
+  bool get hasSessionBaseline =>
+      _schemaInitializedEndpoint != null && _syncedNoteSnapshots.isNotEmpty;
 
   void resetSessionCache() {
     _schemaInitializedEndpoint = null;
@@ -92,8 +101,8 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
     return (rows.first['note_count'] as num?)?.toInt() ?? 0;
   }
 
-  /// Pulls the full workspace state from Turso, or `null` if the database has no notes yet.
-  Future<WorkspaceState?> load(TursoConfig config) async {
+  /// Pulls active workspace notes along with content hashes and deletion tombstones.
+  Future<TursoCloudSnapshot> loadSnapshot(TursoConfig config) async {
     final endpoint = config.pipelineUri?.toString();
     final needSchema = _schemaInitializedEndpoint != endpoint;
     final statements = <TursoStatement>[
@@ -108,6 +117,9 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
       const TursoStatement(
         'SELECT * FROM mononote_blocks ORDER BY note_id ASC, position ASC',
       ),
+      const TursoStatement(
+        'SELECT note_id, deleted_at FROM mononote_note_tombstones',
+      ),
     ];
     final results = await _client.executePipeline(config, statements);
     _schemaInitializedEndpoint = endpoint;
@@ -115,10 +127,22 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
     final metaRows = results[offset].rows;
     final noteRows = results[offset + 1].rows;
     final blockRows = results[offset + 2].rows;
+    final tombstoneRows = results[offset + 3].rows;
+
+    final tombstones = <String, int>{};
+    for (final row in tombstoneRows) {
+      final noteId = row['note_id'] as String?;
+      if (noteId == null || noteId.isEmpty) continue;
+      tombstones[noteId] = _asInt(row['deleted_at']);
+    }
 
     if (noteRows.isEmpty) {
       _syncedNoteSnapshots.clear();
-      return null;
+      return TursoCloudSnapshot(
+        workspace: null,
+        noteHashes: const {},
+        tombstones: Map<String, int>.unmodifiable(tombstones),
+      );
     }
 
     final blocksByNote = <String, List<NoteBlock>>{};
@@ -158,6 +182,7 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
     }
 
     final docs = <String, NoteDocument>{};
+    final noteHashes = <String, String>{};
     final loadedSnapshots = <String, String>{};
     var sortIndex = 0;
     for (final row in noteRows) {
@@ -184,6 +209,7 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
         'iconColor': row['icon_color'] as String? ?? NoteIconColor.terracotta.name,
         'tags': _decodeStringList(row['tags_json']),
         'updatedLabel': row['updated_label'] as String? ?? '',
+        'updatedAt': _asInt(row['updated_at']),
         'blocks': [for (final block in noteBlocks) block.toJson()],
         'childrenIds': _decodeStringList(row['children_ids_json']),
         'isQuickLink': _asInt(row['is_quick_link']) != 0,
@@ -193,11 +219,20 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
       };
       final doc = NoteDocument.fromJson(docJson);
       docs[id] = doc;
-      loadedSnapshots[id] = _noteSignature(sortIndex, doc);
+      final contentHash = stableNoteSyncHash(doc);
+      noteHashes[id] = contentHash;
+      loadedSnapshots[id] = _noteSignature(sortIndex, contentHash);
       sortIndex++;
     }
 
-    if (docs.isEmpty) return null;
+    if (docs.isEmpty) {
+      _syncedNoteSnapshots.clear();
+      return TursoCloudSnapshot(
+        workspace: null,
+        noteHashes: const {},
+        tombstones: Map<String, int>.unmodifiable(tombstones),
+      );
+    }
     _syncedNoteSnapshots
       ..clear()
       ..addAll(loadedSnapshots);
@@ -220,28 +255,52 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
     final themeMode = themeName == ThemeMode.dark.name
         ? ThemeMode.dark
         : ThemeMode.light;
+    final nextIdCounter = _asInt(meta['next_id_counter'], fallback: 1);
 
-    return WorkspaceState(
+    final workspace = WorkspaceState(
       documents: docs,
       openTabs: normalizedTabs,
       activePageId: activePageId,
       expandedTreeIds: expandedIds,
-      isSidebarOpen: meta.isEmpty ? true : _asInt(meta['is_sidebar_open'], fallback: 1) != 0,
+      isSidebarOpen:
+          meta.isEmpty ? true : _asInt(meta['is_sidebar_open'], fallback: 1) != 0,
       isFloatingToolbarVisible:
           _asInt(meta['is_floating_toolbar_visible']) != 0,
       themeMode: themeMode,
-      nextIdCounter: _asInt(meta['next_id_counter'], fallback: 1),
+      nextIdCounter: nextIdCounter,
+      syncedNoteHashes: Map<String, String>.unmodifiable(noteHashes),
+    );
+    return TursoCloudSnapshot(
+      workspace: workspace,
+      noteHashes: Map<String, String>.unmodifiable(noteHashes),
+      tombstones: Map<String, int>.unmodifiable(tombstones),
+      nextIdCounter: nextIdCounter,
     );
   }
 
-  /// Atomically persists workspace metadata and dirty notes/blocks to Turso.
-  Future<void> save(TursoConfig config, WorkspaceState state) {
+  /// Pulls the full workspace state from Turso, or `null` if the database has no notes yet.
+  Future<WorkspaceState?> load(TursoConfig config) async =>
+      (await loadSnapshot(config)).workspace;
+
+  /// Atomically persists workspace metadata, dirty notes/blocks, and explicit
+  /// deletion tombstones to Turso without touching unrelated remote notes.
+  Future<void> save(
+    TursoConfig config,
+    WorkspaceState state, {
+    Map<String, int> tombstones = const {},
+    Set<String>? onlyNoteIds,
+  }) {
     final completer = Completer<void>();
     _writeQueue = _writeQueue
         .catchError((Object _) {})
         .then((_) async {
           try {
-            await _performSave(config, state);
+            await _performSave(
+              config,
+              state,
+              tombstones: tombstones,
+              onlyNoteIds: onlyNoteIds,
+            );
             completer.complete();
           } catch (error, stackTrace) {
             completer.completeError(error, stackTrace);
@@ -250,10 +309,14 @@ CREATE TABLE IF NOT EXISTS mononote_blocks (
     return completer.future;
   }
 
-  Future<void> _performSave(TursoConfig config, WorkspaceState state) async {
+  Future<void> _performSave(
+    TursoConfig config,
+    WorkspaceState state, {
+    required Map<String, int> tombstones,
+    required Set<String>? onlyNoteIds,
+  }) async {
     final endpoint = config.pipelineUri?.toString();
     final needSchema = _schemaInitializedEndpoint != endpoint;
-    final isFirstFullSync = _syncedNoteSnapshots.isEmpty;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final statements = <TursoStatement>[
       if (needSchema) ..._schemaStatements,
@@ -288,47 +351,60 @@ ON CONFLICT(id) DO UPDATE SET
       ),
     ];
 
-    final currentIds = state.documents.keys.toList();
-    if (isFirstFullSync && currentIds.isNotEmpty) {
-      final placeholders = List.filled(currentIds.length, '?').join(', ');
-      final idArgs = [for (final id in currentIds) TursoArg.text(id)];
-      statements.add(
-        TursoStatement(
-          'DELETE FROM mononote_blocks WHERE note_id NOT IN ($placeholders)',
-          idArgs,
-        ),
-      );
-      statements.add(
-        TursoStatement(
-          'DELETE FROM mononote_notes WHERE id NOT IN ($placeholders)',
-          idArgs,
-        ),
-      );
-    } else {
-      for (final staleId in _syncedNoteSnapshots.keys) {
-        if (!state.documents.containsKey(staleId)) {
-          statements.add(
-            TursoStatement(
-              'DELETE FROM mononote_blocks WHERE note_id = ?',
-              [TursoArg.text(staleId)],
-            ),
-          );
-          statements.add(
-            TursoStatement(
-              'DELETE FROM mononote_notes WHERE id = ?',
-              [TursoArg.text(staleId)],
-            ),
-          );
-        }
+    final explicitDeletes = <String, int>{
+      ...tombstones,
+      ...state.pendingDeletedNotes,
+    };
+    for (final staleId in _syncedNoteSnapshots.keys) {
+      if (!state.documents.containsKey(staleId) &&
+          !explicitDeletes.containsKey(staleId)) {
+        explicitDeletes[staleId] = nowMs;
       }
     }
+    for (final entry in explicitDeletes.entries) {
+      if (state.documents.containsKey(entry.key)) continue;
+      statements.add(
+        TursoStatement(
+          'DELETE FROM mononote_blocks WHERE note_id = ?',
+          [TursoArg.text(entry.key)],
+        ),
+      );
+      statements.add(
+        TursoStatement(
+          'DELETE FROM mononote_notes WHERE id = ?',
+          [TursoArg.text(entry.key)],
+        ),
+      );
+      statements.add(
+        TursoStatement(
+          '''
+INSERT INTO mononote_note_tombstones (note_id, deleted_at)
+VALUES (?, ?)
+ON CONFLICT(note_id) DO UPDATE SET
+  deleted_at = CASE
+    WHEN excluded.deleted_at > mononote_note_tombstones.deleted_at
+      THEN excluded.deleted_at
+    ELSE mononote_note_tombstones.deleted_at
+  END''',
+          [TursoArg.text(entry.key), TursoArg.integer(entry.value)],
+        ),
+      );
+    }
 
-    final nextSnapshots = <String, String>{};
+    final nextSnapshots = Map<String, String>.from(_syncedNoteSnapshots);
+    for (final deletedId in explicitDeletes.keys) {
+      if (!state.documents.containsKey(deletedId)) {
+        nextSnapshots.remove(deletedId);
+      }
+    }
     var sortOrder = 0;
     for (final doc in state.documents.values) {
-      final signature = _noteSignature(sortOrder, doc);
+      final contentHash = stableNoteSyncHash(doc);
+      final signature = _noteSignature(sortOrder, contentHash);
       nextSnapshots[doc.id] = signature;
-      if (_syncedNoteSnapshots[doc.id] != signature) {
+      final forceUpload = onlyNoteIds?.contains(doc.id) ?? false;
+      final isDirty = forceUpload || _syncedNoteSnapshots[doc.id] != signature;
+      if (isDirty) {
         final sourceJson = doc.markdownSource == null
             ? null
             : jsonEncode(
@@ -336,6 +412,13 @@ ON CONFLICT(id) DO UPDATE SET
                   hasDirtyChanges: doc.hasMarkdownChanges,
                 ),
               );
+        final noteUpdatedAt = doc.updatedAt > 0 ? doc.updatedAt : nowMs;
+        statements.add(
+          TursoStatement(
+            'DELETE FROM mononote_note_tombstones WHERE note_id = ?',
+            [TursoArg.text(doc.id)],
+          ),
+        );
         statements.add(
           TursoStatement(
             '''
@@ -372,7 +455,7 @@ ON CONFLICT(id) DO UPDATE SET
               TursoArg.nullableInt(doc.quickCount),
               TursoArg.nullableText(sourceJson),
               TursoArg.integer(sortOrder),
-              TursoArg.integer(nowMs),
+              TursoArg.integer(noteUpdatedAt),
             ],
           ),
         );
@@ -429,8 +512,8 @@ INSERT INTO mononote_blocks (
     }
   }
 
-  String _noteSignature(int sortOrder, NoteDocument doc) =>
-      '$sortOrder:${jsonEncode(doc.toJson())}';
+  String _noteSignature(int sortOrder, String contentHash) =>
+      '$sortOrder:$contentHash';
 
   static List<String> _decodeStringList(Object? raw) {
     if (raw is! String || raw.isEmpty) return const [];

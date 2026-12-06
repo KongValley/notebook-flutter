@@ -510,7 +510,7 @@ class _SidebarSyncFooter extends StatelessWidget {
                     color: syncState.isConfigured ? t.sage : t.inkMuted,
                   ),
                   const SizedBox(width: 4),
-                  Text('v1.3', style: MonoNoteTypography.micro(t)),
+                  Text('v1.3.1', style: MonoNoteTypography.micro(t)),
                 ],
               ),
             ],

@@ -230,10 +230,29 @@ class _TursoSyncDialogState extends ConsumerState<_TursoSyncDialog> {
                   style: MonoNoteTypography.navLabel(t),
                 ),
                 subtitle: Text(
-                  '启动时拉取云端，编辑后自动增量写入 Turso',
+                  '按单篇增量合并，冲突时自动保留副本',
                   style: MonoNoteTypography.micro(t),
                 ),
               ),
+              if (syncState.hasConflicts) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: t.accentSoft,
+                    borderRadius: BorderRadius.circular(t.pillRadius),
+                  ),
+                  child: Text(
+                    '已自动保留 ${syncState.lastConflictTitles.length} 份冲突副本：${syncState.lastConflictTitles.join("、")}',
+                    style: MonoNoteTypography.micro(t).copyWith(
+                      color: t.accentPrimary,
+                    ),
+                  ),
+                ),
+              ],
               if (_feedback != null) ...[
                 const SizedBox(height: 6),
                 Container(
@@ -281,9 +300,13 @@ class _TursoSyncDialogState extends ConsumerState<_TursoSyncDialog> {
                           ? null
                           : () => _runAction(() async {
                               final n = await controller.pullNow();
+                              final updatedState = ref.read(tursoSyncProvider);
+                              if (updatedState.lastSyncSummary != null) {
+                                return updatedState.lastSyncSummary!;
+                              }
                               return n == null || n == 0
                                   ? '云端暂无笔记数据'
-                                  : '已从 Turso 拉取 $n 篇笔记';
+                                  : '已从 Turso 合并同步 $n 篇笔记';
                             }),
                       icon: const Icon(LucideIcons.download, size: 14),
                       label: const Text('从云端拉取'),
@@ -294,6 +317,10 @@ class _TursoSyncDialogState extends ConsumerState<_TursoSyncDialog> {
                           ? null
                           : () => _runAction(() async {
                               final n = await controller.pushNow();
+                              final updatedState = ref.read(tursoSyncProvider);
+                              if (updatedState.lastSyncSummary != null) {
+                                return updatedState.lastSyncSummary!;
+                              }
                               return '已将当前 $n 篇笔记同步到 Turso';
                             }),
                       icon: const Icon(LucideIcons.upload, size: 14),

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -255,6 +257,7 @@ class NoteDocument {
     this.isQuickLink = false,
     this.quickCount,
     this.markdownSource,
+    this.updatedAt = 0,
   });
 
   final String id;
@@ -270,6 +273,7 @@ class NoteDocument {
   final bool isQuickLink;
   final int? quickCount;
   final MarkdownSource? markdownSource;
+  final int updatedAt;
   bool get hasMarkdownChanges =>
       markdownSource != null && !identical(markdownSource!.savedBlocks, blocks);
 
@@ -307,6 +311,7 @@ class NoteDocument {
     bool? isQuickLink,
     int? quickCount,
     MarkdownSource? markdownSource,
+    int? updatedAt,
   }) {
     return NoteDocument(
       id: id ?? this.id,
@@ -322,6 +327,7 @@ class NoteDocument {
       isQuickLink: isQuickLink ?? this.isQuickLink,
       quickCount: quickCount ?? this.quickCount,
       markdownSource: markdownSource ?? this.markdownSource,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
@@ -338,6 +344,7 @@ class NoteDocument {
     if (childrenIds.isNotEmpty) 'childrenIds': childrenIds,
     if (isQuickLink) 'isQuickLink': true,
     if (quickCount != null) 'quickCount': quickCount,
+    if (updatedAt > 0) 'updatedAt': updatedAt,
     if (markdownSource != null)
       'markdownSource': markdownSource!.toJson(
         hasDirtyChanges: hasMarkdownChanges,
@@ -375,7 +382,8 @@ class NoteDocument {
           if (childId is String) childId,
       ],
       isQuickLink: json['isQuickLink'] as bool? ?? false,
-      quickCount: json['quickCount'] as int?,
+      quickCount: (json['quickCount'] as num?)?.toInt(),
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
       markdownSource: rawSource is Map<String, Object?>
           ? MarkdownSource.fromJson(rawSource, currentBlocks: blocks)
           : null,
@@ -582,3 +590,39 @@ Map<String, NoteDocument> seedMonoNoteDocuments() {
     ),
   };
 }
+
+/// Computes a deterministic cross-platform content hash for [doc], ignoring
+/// volatile UI strings (`updatedLabel`) and `updatedAt`.
+String stableNoteSyncHash(NoteDocument doc) {
+  final canonical = <String, Object?>{
+    'id': doc.id,
+    'parentId': doc.parentId,
+    'title': doc.title,
+    'badge': doc.badge,
+    'icon': doc.icon.name,
+    'iconColor': doc.iconColor.name,
+    'tags': doc.tags,
+    'blocks': [for (final block in doc.blocks) block.toJson()],
+    'childrenIds': doc.childrenIds,
+    'isQuickLink': doc.isQuickLink,
+    'quickCount': doc.quickCount,
+    if (doc.markdownSource != null)
+      'markdownSource': doc.markdownSource!.toJson(
+        hasDirtyChanges: doc.hasMarkdownChanges,
+      ),
+  };
+  final bytes = utf8.encode(jsonEncode(canonical));
+  var h1 = 0x811c9dc5;
+  var h2 = 0x9e3779b9;
+  for (final byte in bytes) {
+    h1 ^= byte;
+    h1 = (h1 * 0x01000193) & 0xFFFFFFFF;
+    h2 = ((h2 + byte) * 0x85ebca6b) & 0xFFFFFFFF;
+  }
+  return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+}
+
+final Map<String, String> seedNoteSyncHashes = Map<String, String>.unmodifiable({
+  for (final entry in seedMonoNoteDocuments().entries)
+    entry.key: stableNoteSyncHash(entry.value),
+});

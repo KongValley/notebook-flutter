@@ -23,6 +23,8 @@ class WorkspaceState {
     this.isFloatingToolbarVisible = false,
     this.themeMode = ThemeMode.light,
     this.nextIdCounter = 1,
+    this.syncedNoteHashes = const {},
+    this.pendingDeletedNotes = const {},
   });
 
   final Map<String, NoteDocument> documents;
@@ -34,6 +36,8 @@ class WorkspaceState {
   final bool isFloatingToolbarVisible;
   final ThemeMode themeMode;
   final int nextIdCounter;
+  final Map<String, String> syncedNoteHashes;
+  final Map<String, int> pendingDeletedNotes;
 
   NoteDocument get activeDocument =>
       documents[activePageId] ?? documents.values.first;
@@ -63,6 +67,8 @@ class WorkspaceState {
     bool? isFloatingToolbarVisible,
     ThemeMode? themeMode,
     int? nextIdCounter,
+    Map<String, String>? syncedNoteHashes,
+    Map<String, int>? pendingDeletedNotes,
   }) {
     return WorkspaceState(
       documents: documents ?? this.documents,
@@ -75,6 +81,8 @@ class WorkspaceState {
           isFloatingToolbarVisible ?? this.isFloatingToolbarVisible,
       themeMode: themeMode ?? this.themeMode,
       nextIdCounter: nextIdCounter ?? this.nextIdCounter,
+      syncedNoteHashes: syncedNoteHashes ?? this.syncedNoteHashes,
+      pendingDeletedNotes: pendingDeletedNotes ?? this.pendingDeletedNotes,
     );
   }
 
@@ -87,6 +95,9 @@ class WorkspaceState {
     'isFloatingToolbarVisible': isFloatingToolbarVisible,
     'themeMode': themeMode.name,
     'nextIdCounter': nextIdCounter,
+    if (syncedNoteHashes.isNotEmpty) 'syncedNoteHashes': syncedNoteHashes,
+    if (pendingDeletedNotes.isNotEmpty)
+      'pendingDeletedNotes': pendingDeletedNotes,
   };
 
   static WorkspaceState? fromJson(Map<String, Object?> json) {
@@ -118,6 +129,20 @@ class WorkspaceState {
     final themeMode = themeName == ThemeMode.dark.name
         ? ThemeMode.dark
         : ThemeMode.light;
+    final rawSyncedHashes = json['syncedNoteHashes'];
+    final syncedNoteHashes = <String, String>{
+      if (rawSyncedHashes is Map)
+        for (final entry in rawSyncedHashes.entries)
+          if (entry.key is String && entry.value is String)
+            entry.key as String: entry.value as String,
+    };
+    final rawDeleted = json['pendingDeletedNotes'];
+    final pendingDeletedNotes = <String, int>{
+      if (rawDeleted is Map)
+        for (final entry in rawDeleted.entries)
+          if (entry.key is String && entry.value is num)
+            entry.key as String: (entry.value as num).toInt(),
+    };
     return WorkspaceState(
       documents: docs,
       openTabs: openTabs,
@@ -127,7 +152,9 @@ class WorkspaceState {
       isFloatingToolbarVisible:
           json['isFloatingToolbarVisible'] as bool? ?? false,
       themeMode: themeMode,
-      nextIdCounter: json['nextIdCounter'] as int? ?? 1,
+      nextIdCounter: (json['nextIdCounter'] as num?)?.toInt() ?? 1,
+      syncedNoteHashes: syncedNoteHashes,
+      pendingDeletedNotes: pendingDeletedNotes,
     );
   }
 }
@@ -138,12 +165,32 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   WorkspaceStorage? _storage;
   bool _hasPendingSave = false;
   bool _hasUserMutated = false;
+  bool _hasAppliedCloudSync = false;
+  int _lastTimestampMs = 0;
+
+  bool get hasUserMutated => _hasUserMutated;
+
+  int _nextTimestamp([int previous = 0]) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var candidate = now > previous ? now : previous + 1;
+    if (candidate <= _lastTimestampMs) {
+      candidate = _lastTimestampMs + 1;
+    }
+    _lastTimestampMs = candidate;
+    return candidate;
+  }
+
+  String _nextUniqueId(String prefix, int counter) {
+    final stamp = _nextTimestamp(0).toRadixString(36);
+    return '$prefix-$counter-$stamp';
+  }
 
   @override
   WorkspaceState build() {
     _storage = ref.watch(workspaceStorageProvider);
     _hasPendingSave = false;
     _hasUserMutated = false;
+    _hasAppliedCloudSync = false;
     ref.onDispose(() {
       _saveTimer?.cancel();
     });
@@ -160,18 +207,57 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
   Future<void> _hydrate(WorkspaceStorage storage) async {
     final loaded = await storage.load();
-    if (loaded == null || _hasUserMutated) return;
+    if (loaded == null || _hasUserMutated || _hasAppliedCloudSync) return;
     if (!ref.mounted) return;
     state = loaded;
   }
 
+  void _persistLocalSnapshot(WorkspaceState snapshot) {
+    if (_storage case final storage?) {
+      _hasPendingSave = false;
+      _saveTimer?.cancel();
+      unawaited(storage.save(snapshot));
+    }
+  }
+
   bool applySyncedWorkspace(WorkspaceState cloudState, {bool force = false}) {
     if (!force && _hasUserMutated) return false;
-    state = cloudState;
-    if (_storage case final storage?) {
-      unawaited(storage.save(cloudState));
-    }
+    final normalized = cloudState.copyWith(
+      syncedNoteHashes: {
+        for (final entry in cloudState.documents.entries)
+          entry.key: stableNoteSyncHash(entry.value),
+      },
+      pendingDeletedNotes: const {},
+    );
+    _hasAppliedCloudSync = true;
+    state = normalized;
+    _persistLocalSnapshot(normalized);
     return true;
+  }
+
+  /// Applies a resolved three-way merge state without re-triggering upload loops.
+  void applyMergedWorkspace(WorkspaceState mergedState) {
+    _hasAppliedCloudSync = true;
+    state = mergedState;
+    _persistLocalSnapshot(mergedState);
+  }
+
+  /// Records confirmed Turso hashes and clears uploaded tombstones locally.
+  void markCloudSyncBaseline({
+    required Map<String, String> syncedHashes,
+    Iterable<String> clearedDeletedIds = const [],
+  }) {
+    final remainingDeletes = Map<String, int>.from(state.pendingDeletedNotes);
+    for (final id in clearedDeletedIds) {
+      remainingDeletes.remove(id);
+    }
+    final next = state.copyWith(
+      syncedNoteHashes: Map<String, String>.unmodifiable(syncedHashes),
+      pendingDeletedNotes: Map<String, int>.unmodifiable(remainingDeletes),
+    );
+    _hasAppliedCloudSync = true;
+    state = next;
+    _persistLocalSnapshot(next);
   }
 
   void _commitState(WorkspaceState next, {bool fromUser = true}) {
@@ -381,7 +467,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     String? displayName,
   }) {
     final counter = state.nextIdCounter;
-    final id = 'page-$counter';
+    final id = _nextUniqueId('page', counter);
     final blocks = MarkdownCodec().decode(source, id);
     final doc = NoteDocument(
       id: id,
@@ -390,6 +476,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       icon: NoteIconKind.file,
       tags: const [],
       updatedLabel: label,
+      updatedAt: _nextTimestamp(0),
       blocks: blocks,
       markdownSource: MarkdownSource(
         path: filePath,
@@ -429,7 +516,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }) {
     final doc = state.activeDocument;
     final counter = state.nextIdCounter;
-    final blockId = 'blk-$counter';
+    final blockId = _nextUniqueId('blk', counter);
 
     final NoteBlock newBlock = switch (type) {
       NoteBlockType.paragraph => NoteBlock(
@@ -525,7 +612,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     NoteIconColor? targetIconColor,
   }) {
     final docs = Map<String, NoteDocument>.from(state.documents);
-    docs[updated.id] = updated;
+    final existing = docs[updated.id];
+    docs[updated.id] = updated.copyWith(
+      updatedAt: _nextTimestamp(existing?.updatedAt ?? updated.updatedAt),
+    );
     for (final entry in docs.entries.toList()) {
       if (entry.key == updated.id) continue;
       final hasRef = entry.value.blocks.any(
@@ -535,6 +625,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       );
       if (!hasRef) continue;
       docs[entry.key] = entry.value.copyWith(
+        updatedAt: _nextTimestamp(entry.value.updatedAt),
         blocks: [
           for (final block in entry.value.blocks)
             if (block.type == NoteBlockType.subpageCard &&
@@ -564,7 +655,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   /// Creates a new top-level or child page and opens it immediately.
   String createPage({String? parentId, String? title}) {
     final counter = state.nextIdCounter;
-    final pageId = 'page-$counter';
+    final pageId = _nextUniqueId('page', counter);
+    final createdAt = _nextTimestamp(0);
+    final initBlockId = _nextUniqueId('blk', counter);
     final docs = Map<String, NoteDocument>.from(state.documents);
 
     final newDoc = NoteDocument(
@@ -575,9 +668,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       icon: NoteIconKind.file,
       tags: const ['#随记'],
       updatedLabel: '更新于 刚刚',
+      updatedAt: createdAt,
       blocks: [
         NoteBlock(
-          id: 'blk-$counter-init',
+          id: initBlockId,
           type: NoteBlockType.paragraph,
           text: '在这里开始记录你的想法，或在下方输入 / 插入更多块级元素。',
         ),
@@ -590,6 +684,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       final parent = docs[parentId]!;
       docs[parentId] = parent.copyWith(
         childrenIds: [...parent.childrenIds, pageId],
+        updatedAt: _nextTimestamp(parent.updatedAt),
       );
       expanded.add(parentId);
     }
@@ -616,6 +711,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     if (state.documents.length <= 1 || !state.documents.containsKey(pageId)) {
       return;
     }
+    final deletedAt = _nextTimestamp(state.documents[pageId]!.updatedAt);
     final docs = Map<String, NoteDocument>.from(state.documents);
     final removed = docs.remove(pageId)!;
 
@@ -624,6 +720,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         when docs.containsKey(parentId)) {
       final parent = docs[parentId]!;
       docs[parentId] = parent.copyWith(
+        updatedAt: _nextTimestamp(parent.updatedAt),
         childrenIds: [
           for (final id in parent.childrenIds)
             if (id != pageId) id,
@@ -634,7 +731,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     }
     for (final childId in removed.childrenIds) {
       if (docs[childId] case final child?) {
-        docs[childId] = child.copyWith(parentId: removed.parentId);
+        docs[childId] = child.copyWith(
+          parentId: removed.parentId,
+          updatedAt: _nextTimestamp(child.updatedAt),
+        );
       }
     }
 
@@ -646,6 +746,8 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         ? tabs.first
         : state.activePageId;
     final expanded = Set<String>.from(state.expandedTreeIds)..remove(pageId);
+    final nextDeleted = Map<String, int>.from(state.pendingDeletedNotes)
+      ..[pageId] = deletedAt;
 
     _commitState(
       state.copyWith(
@@ -653,17 +755,26 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         openTabs: tabs,
         activePageId: nextActive,
         expandedTreeIds: expanded,
+        pendingDeletedNotes: Map<String, int>.unmodifiable(nextDeleted),
       ),
     );
   }
 
   void _replaceDocument(NoteDocument updated, {int? nextCounter}) {
     final docs = Map<String, NoteDocument>.from(state.documents);
-    docs[updated.id] = updated;
+    final existing = docs[updated.id];
+    docs[updated.id] = updated.copyWith(
+      updatedAt: _nextTimestamp(existing?.updatedAt ?? updated.updatedAt),
+    );
+    var nextDeleted = state.pendingDeletedNotes;
+    if (nextDeleted.containsKey(updated.id)) {
+      nextDeleted = Map<String, int>.from(nextDeleted)..remove(updated.id);
+    }
     _commitState(
       state.copyWith(
         documents: docs,
         nextIdCounter: nextCounter ?? state.nextIdCounter,
+        pendingDeletedNotes: Map<String, int>.unmodifiable(nextDeleted),
       ),
     );
   }

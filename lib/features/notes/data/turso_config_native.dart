@@ -49,6 +49,7 @@ class FileTursoConfigStore implements TursoConfigStore {
 
   final Future<String?> Function() _resolveDirectory;
   String? _cachedDir;
+  Future<void> _ioQueue = Future<void>.value();
 
   Future<File?> _file() async {
     _cachedDir ??= await _resolveDirectory();
@@ -73,20 +74,28 @@ class FileTursoConfigStore implements TursoConfigStore {
   }
 
   @override
-  Future<void> save(TursoConfig config) async {
-    final file = await _file();
-    if (file == null) return;
-    await file.parent.create(recursive: true);
-    final temp = File('${file.path}.tmp');
-    await temp.writeAsString(jsonEncode(config.toJson()), flush: true);
-    await temp.rename(file.path);
+  Future<void> save(TursoConfig config) {
+    final next = _ioQueue.catchError((Object _) {}).then((_) async {
+      final file = await _file();
+      if (file == null) return;
+      await file.parent.create(recursive: true);
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(jsonEncode(config.toJson()), flush: true);
+      await temp.rename(file.path);
+    });
+    _ioQueue = next;
+    return next;
   }
 
   @override
-  Future<void> clear() async {
-    final file = await _file();
-    if (file != null && await file.exists()) {
-      await file.delete();
-    }
+  Future<void> clear() {
+    final next = _ioQueue.catchError((Object _) {}).then((_) async {
+      final file = await _file();
+      if (file != null && await file.exists()) {
+        await file.delete();
+      }
+    });
+    _ioQueue = next;
+    return next;
   }
 }

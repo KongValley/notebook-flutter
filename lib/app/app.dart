@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/theme/mononote_tokens.dart';
 import '../core/theme/mononote_typography.dart';
+import '../features/notes/state/turso_sync_controller.dart';
 import '../features/notes/state/workspace_controller.dart';
 import '../features/shell/mono_shell_page.dart';
 
@@ -44,6 +45,8 @@ class _MonoNoteAppState extends ConsumerState<MonoNoteApp> {
 
   @override
   Widget build(BuildContext context) {
+    // Keep Turso sync initialized even on compact layouts where FloatingSidebar stays inside a closed Drawer.
+    ref.watch(tursoSyncProvider.select((state) => state.phase));
     final themeMode = ref.watch(
       workspaceProvider.select((state) => state.themeMode),
     );

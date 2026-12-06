@@ -19,6 +19,7 @@ class FileWorkspaceStorage implements WorkspaceStorage {
 
   final Future<String?> Function() _resolveDirectory;
   String? _cachedPath;
+  Future<void> _ioQueue = Future<void>.value();
 
   Future<File?> _file() async {
     _cachedPath ??= await _resolveDirectory();
@@ -45,12 +46,16 @@ class FileWorkspaceStorage implements WorkspaceStorage {
   }
 
   @override
-  Future<void> save(WorkspaceState state) async {
-    final file = await _file();
-    if (file == null) return;
-    await file.parent.create(recursive: true);
-    final temp = File('${file.path}.tmp');
-    await temp.writeAsString(jsonEncode(state.toJson()), flush: true);
-    await temp.rename(file.path);
+  Future<void> save(WorkspaceState state) {
+    final next = _ioQueue.catchError((Object _) {}).then((_) async {
+      final file = await _file();
+      if (file == null) return;
+      await file.parent.create(recursive: true);
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(jsonEncode(state.toJson()), flush: true);
+      await temp.rename(file.path);
+    });
+    _ioQueue = next;
+    return next;
   }
 }

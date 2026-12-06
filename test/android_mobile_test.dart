@@ -239,11 +239,20 @@ void main() {
     );
     controller.updateDocumentIcon(NoteIconKind.star, color: NoteIconColor.sage);
 
-    await storage.save(container.read(workspaceProvider));
+    final state1 = container.read(workspaceProvider);
+    controller.updateBlockContent(
+      opened.id,
+      opened.blocks.last.id,
+      const NoteText.plain('离线编辑后的内容-并发写入验证'),
+    );
+    final state2 = container.read(workspaceProvider);
+
+    await Future.wait([storage.save(state1), storage.save(state2)]);
     final restored = await storage.load();
     expect(restored, isNotNull);
     expect(restored!.themeMode, ThemeMode.dark);
     expect(restored.activeDocument.title, '安卓日记');
+    expect(restored.activeDocument.blocks.last.text, '离线编辑后的内容-并发写入验证');
     expect(restored.activeDocument.icon, NoteIconKind.star);
     expect(restored.activeDocument.iconColor, NoteIconColor.sage);
     expect(restored.activeDocument.markdownSource?.fileName, '安卓日记.md');
