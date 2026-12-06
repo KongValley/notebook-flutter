@@ -8,6 +8,7 @@ import '../data/markdown_codec.dart';
 import '../data/workspace_storage.dart';
 import '../models/note_models.dart';
 import '../models/note_text.dart';
+import 'turso_sync_controller.dart';
 
 /// Immutable UI and document workspace state for MonoNote.
 @immutable
@@ -164,6 +165,15 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     state = loaded;
   }
 
+  bool applySyncedWorkspace(WorkspaceState cloudState, {bool force = false}) {
+    if (!force && _hasUserMutated) return false;
+    state = cloudState;
+    if (_storage case final storage?) {
+      unawaited(storage.save(cloudState));
+    }
+    return true;
+  }
+
   void _commitState(WorkspaceState next, {bool fromUser = true}) {
     if (fromUser) _hasUserMutated = true;
     state = next;
@@ -171,6 +181,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   void _scheduleSave() {
+    ref.read(tursoSyncProvider.notifier).scheduleUpload();
     final storage = _storage;
     if (storage == null) return;
     _hasPendingSave = true;
@@ -183,10 +194,12 @@ class WorkspaceController extends Notifier<WorkspaceState> {
 
   Future<void> flushSave() async {
     final storage = _storage;
-    if (storage == null || !_hasPendingSave) return;
-    _saveTimer?.cancel();
-    _hasPendingSave = false;
-    await storage.save(state);
+    if (storage != null && _hasPendingSave) {
+      _saveTimer?.cancel();
+      _hasPendingSave = false;
+      await storage.save(state);
+    }
+    await ref.read(tursoSyncProvider.notifier).flushUpload();
   }
 
   void openPage(String pageId) {

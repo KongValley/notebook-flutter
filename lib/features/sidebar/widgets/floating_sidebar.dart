@@ -8,6 +8,8 @@ import '../../../core/theme/mononote_typography.dart';
 import '../../../core/widgets/frosted_glass_surface.dart';
 import '../../notes/models/note_models.dart';
 import '../../notes/presentation/note_dialogs.dart';
+import '../../notes/presentation/turso_sync_dialog.dart';
+import '../../notes/state/turso_sync_controller.dart';
 import '../../notes/state/workspace_controller.dart';
 
 /// Collapsible floating frosted glass sidebar hosting quick links, hierarchical
@@ -21,6 +23,7 @@ class FloatingSidebar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = context.monoTokens;
     final state = ref.watch(workspaceProvider);
+    final syncState = ref.watch(tursoSyncProvider);
     final controller = ref.read(workspaceProvider.notifier);
     final isOpen = inDrawer || state.isSidebarOpen;
     final panelWidth = inDrawer ? 232.0 : 224.0;
@@ -222,45 +225,7 @@ class FloatingSidebar extends ConsumerWidget {
                       ],
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      border: Border(top: BorderSide(color: t.borderSubtle)),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                color: t.sage,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            if (kIsWeb)
-                              Tooltip(
-                                message: '刷新前请下载 Markdown 保留修改',
-                                child: Text(
-                                  '网页版 · 临时工作区',
-                                  style: MonoNoteTypography.micro(t),
-                                ),
-                              )
-                            else
-                              Text('本地工作区', style: MonoNoteTypography.micro(t)),
-                          ],
-                        ),
-                        Text('v1.2', style: MonoNoteTypography.micro(t)),
-                      ],
-                    ),
-                  ),
+                  _SidebarSyncFooter(syncState: syncState),
                 ],
                 ),
               ),
@@ -468,6 +433,86 @@ class _SidebarPageTileState extends State<_SidebarPageTile> {
                     ),
                   ),
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarSyncFooter extends StatelessWidget {
+  const _SidebarSyncFooter({required this.syncState});
+
+  final TursoSyncState syncState;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.monoTokens;
+    final dotColor = switch (syncState.phase) {
+      TursoSyncPhase.synced || TursoSyncPhase.idle => t.sage,
+      TursoSyncPhase.syncing => t.accentPrimary,
+      TursoSyncPhase.error => Theme.of(context).colorScheme.error,
+      TursoSyncPhase.unconfigured => t.sage,
+    };
+    final label = switch (syncState.phase) {
+      TursoSyncPhase.syncing => '正在同步…',
+      TursoSyncPhase.synced => 'Turso 已同步',
+      TursoSyncPhase.idle => 'Turso 已接入',
+      TursoSyncPhase.error => 'Turso 同步失败',
+      TursoSyncPhase.unconfigured => kIsWeb ? '本地缓存' : '本地工作区',
+    };
+
+    return Tooltip(
+      message: '点击配置 Turso 云端数据库同步',
+      child: InkWell(
+        key: const ValueKey('turso-sync-trigger'),
+        onTap: () => showTursoSyncDialog(context),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: t.borderSubtle)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: dotColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: MonoNoteTypography.micro(t),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    LucideIcons.cloud,
+                    size: 12,
+                    color: syncState.isConfigured ? t.sage : t.inkMuted,
+                  ),
+                  const SizedBox(width: 4),
+                  Text('v1.3', style: MonoNoteTypography.micro(t)),
+                ],
+              ),
             ],
           ),
         ),

@@ -11,6 +11,8 @@ import '../../../core/widgets/shortcuts_dialog.dart';
 import '../../notes/data/markdown_files.dart';
 import '../../notes/data/note_exports.dart';
 import '../../notes/models/note_models.dart';
+import '../../notes/presentation/turso_sync_dialog.dart';
+import '../../notes/state/turso_sync_controller.dart';
 import '../../notes/state/workspace_controller.dart';
 
 /// Opens MonoNote's frosted global command palette (`Ctrl/Cmd + K`).
@@ -77,7 +79,9 @@ class _CommandPaletteModalState extends ConsumerState<_CommandPaletteModal> {
   Widget build(BuildContext context) {
     final t = context.monoTokens;
     final state = ref.watch(workspaceProvider);
+    final syncState = ref.watch(tursoSyncProvider);
     final controller = ref.read(workspaceProvider.notifier);
+    final syncController = ref.read(tursoSyncProvider.notifier);
     final files = ref.read(markdownFilesProvider);
     final exports = ref.read(noteExportsProvider);
     final platform = Theme.of(context).platform;
@@ -167,6 +171,56 @@ class _CommandPaletteModalState extends ConsumerState<_CommandPaletteModal> {
         controller.toggleInspector,
         label: state.isInspectorOpen ? '隐藏右侧文档大纲' : '显示右侧文档大纲',
       ),
+      _CommandItem(
+        icon: LucideIcons.database,
+        label: '配置 Turso 云端数据库同步',
+        hint: syncState.isConfigured ? '已接入' : '未配置',
+        onExecute: () => showTursoSyncDialog(workspaceContext),
+      ),
+      if (syncState.isConfigured) ...[
+        _CommandItem(
+          icon: LucideIcons.upload,
+          label: '立即上传当前工作区到 Turso 云端',
+          hint: 'Push',
+          onExecute: () async {
+            final messenger = ScaffoldMessenger.maybeOf(workspaceContext);
+            try {
+              final count = await syncController.pushNow();
+              messenger?.showSnackBar(
+                SnackBar(content: Text('已将 $count 篇笔记同步到 Turso')),
+              );
+            } catch (error) {
+              messenger?.showSnackBar(
+                SnackBar(content: Text('Turso 上传失败：$error')),
+              );
+            }
+          },
+        ),
+        _CommandItem(
+          icon: LucideIcons.download,
+          label: '从 Turso 云端拉取最新笔记',
+          hint: 'Pull',
+          onExecute: () async {
+            final messenger = ScaffoldMessenger.maybeOf(workspaceContext);
+            try {
+              final count = await syncController.pullNow();
+              messenger?.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    count == null || count == 0
+                        ? 'Turso 云端暂无笔记'
+                        : '已从 Turso 拉取 $count 篇笔记',
+                  ),
+                ),
+              );
+            } catch (error) {
+              messenger?.showSnackBar(
+                SnackBar(content: Text('Turso 拉取失败：$error')),
+              );
+            }
+          },
+        ),
+      ],
     ];
 
     final q = _query.trim().toLowerCase();

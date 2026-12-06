@@ -5,17 +5,15 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 
 import '../state/workspace_controller.dart';
-import 'android_document_channel.dart';
+import 'turso_config_native.dart';
 import 'workspace_storage.dart';
 
 WorkspaceStorage? createWorkspaceStorage() {
-  if (kIsWeb || !Platform.isAndroid) return null;
-  return FileWorkspaceStorage(
-    resolveDirectory: () => const AndroidDocumentChannel().getAppStoragePath(),
-  );
+  if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) return null;
+  return FileWorkspaceStorage(resolveDirectory: resolveNativeAppDataDirectory);
 }
 
-/// JSON-backed workspace persistence stored in the app's private files folder.
+/// JSON-backed workspace persistence stored in the app's private data folder.
 class FileWorkspaceStorage implements WorkspaceStorage {
   FileWorkspaceStorage({required this._resolveDirectory});
 
@@ -24,10 +22,12 @@ class FileWorkspaceStorage implements WorkspaceStorage {
 
   Future<File?> _file() async {
     _cachedPath ??= await _resolveDirectory();
-    final dir = _cachedPath;
+    final dir = _cachedDir;
     if (dir == null || dir.isEmpty) return null;
     return File(path.join(dir, 'mononote_workspace.json'));
   }
+
+  String? get _cachedDir => _cachedPath;
 
   @override
   Future<WorkspaceState?> load() async {

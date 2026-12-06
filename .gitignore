@@ -46,3 +46,9 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Local environment & Turso credentials (never commit tokens)
+.env
+.env.*
+!.env.example
+mononote_turso_config.json
